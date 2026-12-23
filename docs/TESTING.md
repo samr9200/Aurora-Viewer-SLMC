@@ -1320,7 +1320,7 @@ when unfocused") is ignored during a screenshot.
 | `AURORA_DIRECTOR_FFMPEG=pack` | The Director looks for no ffmpeg but the project's pack, to try its download on a computer that has ffmpeg (see Details) |
 | `AURORA_DEMO_VEHICLE=boating\|flying\|driving[,live]` | The vehicle instruments of that mode, on made-up figures or on the demo's world (see Details) |
 | `AURORA_DEMO_SECOND_CAMERA=face\|body\|back[,w,h]` | The second camera's window open on that framing, at that size (see Details) |
-| `AURORA_DEMO_CROSSHAIR=dot\|cross\|circle\|legacy\|off\|image:<file>` | The mouselook crosshair in that shape for the session (see Details) |
+| `AURORA_DEMO_CROSSHAIR=dot\|cross\|circle\|legacy\|off\|target\|image:<file>` | The mouselook crosshair in that shape for the session (see Details) |
 | `AURORA_DEMO_MOUSELOOK_COMBAT=1` | Mouselook combat aids and target markers on for the session (see Details) |
 | `AURORA_DEMO_HOVER_HEIGHT=<scenario>` | Manual/automatic avatar grounding and camera toggle |
 | `AURORA_DEMO_TP=1` or `"x,y,z"` or `remote` | Teleport after loading |
@@ -1512,7 +1512,7 @@ when unfocused") is ignored during a screenshot.
   `shutter open 20.8 ms in 12 sub-frames` at 180°, 24 a second); the
   orbiting camera and the walking avatars leave smooth streaks, with no
   doubled images, and the render takes as many times longer.
-- **`AURORA_DEMO_CROSSHAIR=dot|cross|circle|legacy|off|image:<file>`**: the crosshair of
+- **`AURORA_DEMO_CROSSHAIR=dot|cross|circle|legacy|off|target|image:<file>`**: the crosshair of
   Preferences › Camera › Mouselook › Crosshair in that shape for the
   session, nothing saved (`cross` and `circle` with their centre dot; `off`:
   none, as with "Show the crosshair" off; `image:<file>`: that picture, as
@@ -1523,7 +1523,10 @@ when unfocused") is ignored during a screenshot.
   Legacy Viewer's four corners (crosshairs.tga) at twice their size (the
   default 16 px). The preferences' preview shows the same mark over a dark
   and a bright patch: `AURORA_DEMO_OPTIONS=camera/2:crosshair` opens the
-  group and scrolls down to its last row, the image.
+  group and scrolls down to its last row, the image. For `target`, combine
+  with `AURORA_DEMO_MOUSELOOK_COMBAT=1`: the cross uses the target
+  indicator’s colour whenever the indicator is visible, otherwise the
+  configured crosshair colour. Turning away restores the original colour.
 - **`AURORA_DEMO_MOUSELOOK_COMBAT=1`**: Preferences › Camera › Mouselook ›
   Combat aids and Target markers on for the session, nothing saved. With
   `AURORA_DEMO_CAMERA=ml` and a capture at frame 624: the name and distance

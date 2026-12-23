@@ -59,6 +59,8 @@ pub struct Settings {
     /// A dot in the middle of the cross or the circle.
     pub center_dot: bool,
     pub color: Rgba,
+    /// Use the colour of the existing mouselook combat target indicator.
+    pub target_color: bool,
     /// A thin dark border, readable over a bright scene.
     pub outline: bool,
     /// The picture of the `Image` shape (PNG, JPEG, TGA…).
@@ -77,6 +79,7 @@ impl Default for Settings {
             gap: 6.0,
             center_dot: false,
             color: [255, 255, 255, 230],
+            target_color: false,
             outline: true,
             image: None,
         }
@@ -182,10 +185,25 @@ fn marks(c: Pos2, s: &Settings, ppp: f32) -> Vec<Mark> {
 /// of the `Image` shape (a dot stands in while it loads or if it cannot be
 /// read).
 pub fn draw(painter: &Painter, c: Pos2, s: &Settings, picture: Option<&TextureHandle>) {
+    draw_with_target(painter, c, s, picture, None);
+}
+
+/// Optional target tint, inspired by Soapstorm's crosshair colour option
+/// (indra/newview/llviewerwindow.cpp). Uses the same target as our existing
+/// combat indicator, not a second world query. The configured opacity stays.
+fn target_tint(s: &Settings, target: Option<Color32>) -> Option<Color32> {
+    let target = target.filter(|_| s.target_color)?;
+    let [r, g, b, _] = target.to_srgba_unmultiplied();
+    // theme-guard: content — the user's crosshair and target colour
+    Some(Color32::from_rgba_unmultiplied(r, g, b, s.color[3]))
+}
+
+pub fn draw_with_target(painter: &Painter, c: Pos2, s: &Settings, picture: Option<&TextureHandle>, target: Option<Color32>) {
     if !s.show {
         return;
     }
     let ppp = painter.ctx().pixels_per_point();
+    let target_tint = target_tint(s, target);
     if s.shape == Shape::Image
         && let Some(tex) = picture
     {
@@ -193,11 +211,11 @@ pub fn draw(painter: &Painter, c: Pos2, s: &Settings, picture: Option<&TextureHa
         let scale = s.size / size.x.max(size.y).max(1.0);
         let rect = Rect::from_center_size(c, size * scale);
         let uv = Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0));
-        let tint = crate::ui::widgets::PICTURE_TINT.gamma_multiply(f32::from(s.color[3]) / 255.0);
+        let tint = target_tint.unwrap_or_else(|| crate::ui::widgets::PICTURE_TINT.gamma_multiply(f32::from(s.color[3]) / 255.0));
         painter.image(tex.id(), rect, uv, tint);
         return;
     }
-    let fill = crate::ui::colors::c(s.color);
+    let fill = target_tint.unwrap_or_else(|| crate::ui::colors::c(s.color));
     // theme-guard: content — the dark border that keeps the crosshair readable over a bright scene, as crosshairs.tga's
     let dark = Color32::BLACK.gamma_multiply(f32::from(s.color[3]) / 255.0);
     let marks = marks(c, s, ppp);
@@ -311,7 +329,7 @@ fn read_picture(path: &Path) -> Option<egui::ColorImage> {
     Some(egui::ColorImage::from_rgba_unmultiplied(size, rgba.as_raw()))
 }
 
-/// AURORA_DEMO_CROSSHAIR=dot|cross|circle|legacy|off|image:<file>: the
+/// AURORA_DEMO_CROSSHAIR=dot|cross|circle|legacy|off|target|image:<file>: the
 /// crosshair of that shape for the session (nothing saved); `cross` and
 /// `circle` with their centre dot.
 pub fn demo(s: &Settings) -> Option<Settings> {
@@ -324,6 +342,10 @@ pub fn demo(s: &Settings) -> Option<Settings> {
             shown.center_dot = true;
         }
         "legacy" => shown.shape = Shape::Legacy,
+        "target" => {
+            shown.shape = Shape::Cross;
+            shown.target_color = true;
+        }
         "off" => shown.show = false,
         _ => {
             let file = spec.strip_prefix("image:")?;
@@ -436,5 +458,19 @@ mod tests {
         assert_eq!(s.shape, Shape::Cross);
         assert!(s.show);
         assert_eq!(s.dot_size, Settings::default().dot_size);
+        assert!(!s.target_color);
+    }
+
+    #[test]
+    fn target_tint_is_opt_in_and_preserves_crosshair_opacity() {
+        // theme-guard: content — sample target colour
+        let target = Color32::from_rgb(50, 180, 90);
+        let mut s = Settings::default();
+        assert_eq!(target_tint(&s, Some(target)), None);
+        s.target_color = true;
+        s.color[3] = 128;
+        assert_eq!(target_tint(&s, None), None);
+        // theme-guard: content — expected crosshair colour
+        assert_eq!(target_tint(&s, Some(target)), Some(Color32::from_rgba_unmultiplied(50, 180, 90, 128)));
     }
 }

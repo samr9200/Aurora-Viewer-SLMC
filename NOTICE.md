@@ -19,6 +19,17 @@ Aurora Viewer is not provided, endorsed or supported by Linden Research, Inc.
 ("Linden Lab"), The Phoenix Firestorm Project, Inc. or the Alchemy Viewer
 Project. Second Life® is a trademark of Linden Research, Inc.
 
+## Fork modifications
+
+This fork was modified on 2026-12-23 to add optional target colouring to
+Aurora's mouselook crosshair. The feature is inspired by Soapstorm's target
+colour option (`indra/newview/llviewerwindow.cpp` and
+`indra/newview/fscombathitmarker.cpp`, <https://github.com/soapyf/soapstorm>),
+whose source headers identify the Phoenix Firestorm Viewer Source Code,
+originally LGPL 2.1 only. This implementation uses Aurora's existing Rust
+combat indicator and crosshair rendering; no Soapstorm source was copied.
+All upstream copyright and licence notices remain in place.
+
 ## Code derived from the Second Life viewer, Firestorm and Alchemy
 
 Many parts of this program are Rust ports of the Second Life viewer

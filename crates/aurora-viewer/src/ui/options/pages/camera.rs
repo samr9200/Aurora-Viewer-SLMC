@@ -406,6 +406,11 @@ fn crosshair(cx: &mut Cx) {
             cx.toggle(tr!("ui-options-crosshair-center-dot"), "", &field!(crosshair.center_dot));
             cx.greyed(false);
             cx.color(tr!("common-color"), tr!("ui-options-crosshair-color-tip"), &field!(crosshair.color));
+            cx.toggle(
+                tr!("ui-options-crosshair-target-color"),
+                tr!("ui-options-crosshair-target-color-tip"),
+                &field!(crosshair.target_color),
+            );
             cx.greyed(shape == Shape::Image);
             cx.toggle(
                 tr!("ui-options-crosshair-outline"),

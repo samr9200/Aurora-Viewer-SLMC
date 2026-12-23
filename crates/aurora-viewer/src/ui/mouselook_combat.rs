@@ -36,6 +36,7 @@ pub fn ahead(eye: Vec3, forward: Vec3, target: Vec3) -> bool {
 }
 
 /// One frame of the aids, in mouselook with FSMouselookCombatFeatures on.
+/// Return the colour of the displayed target for the optional crosshair tint.
 pub fn draw(
     ctx: &egui::Context,
     p: &Palette,
@@ -44,7 +45,7 @@ pub fn draw(
     eye: Vec3,
     forward: Vec3,
     settings: &crate::camera::CameraSettings,
-) {
+) -> Option<egui::Color32> {
     let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("mouselook-combat")));
     let screen = ctx.content_rect();
     let inner = screen.shrink(24.0);
@@ -52,7 +53,7 @@ pub fn draw(
     let range = settings.mouselook_iff_range;
     // RLV_BHVR_SHOWNAMES hides the target line altogether
     let names_hidden = world.rlva.enabled() && world.rlva.has("shownames");
-    let mut target_shown = false;
+    let mut target_color = None;
     for s in crate::world::radar::sightings(world) {
         if !s.altitude_known || s.position.distance(world.agent.position) > range {
             continue;
@@ -65,8 +66,8 @@ pub fn draw(
                 arrow(&painter, p, at, direction, color);
             }
         }
-        if !target_shown && !names_hidden && ahead(eye, forward, s.position) {
-            target_shown = true;
+        if target_color.is_none() && !names_hidden && ahead(eye, forward, s.position) {
+            target_color = Some(color);
             let name = name.unwrap_or_else(|| aurora_i18n::tr!("app-mouselook-unknown-avatar").to_string());
             let text = aurora_i18n::tr!(
                 "app-mouselook-target",
@@ -86,6 +87,7 @@ pub fn draw(
             painter.text(at, egui::Align2::CENTER_TOP, &text, font, color);
         }
     }
+    target_color
 }
 
 /// The edge arrow, pointing toward the avatar.

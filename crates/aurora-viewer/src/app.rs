@@ -21902,7 +21902,7 @@ impl App {
                 // turns it on for the run)
                 let combat =
                     self.settings.camera.mouselook_combat || (self.demo && std::env::var_os("AURORA_DEMO_MOUSELOOK_COMBAT").is_some());
-                if self.camera.mouselook() && !bare && combat {
+                let combat_target_color = if self.camera.mouselook() && !bare && combat {
                     let mut camera = self.settings.camera.clone();
                     camera.mouselook_iff |= self.demo && std::env::var_os("AURORA_DEMO_MOUSELOOK_COMBAT").is_some();
                     ui::mouselook_combat::draw(
@@ -21913,8 +21913,10 @@ impl App {
                         self.camera.position,
                         self.camera.forward(),
                         &camera,
-                    );
-                }
+                    )
+                } else {
+                    None
+                };
                 let tg = crate::frame_profile::step("tags_markers", tg);
                 // the hover tips of what the pointer rested on (none in
                 // mouselook nor over a held photo)
@@ -23067,7 +23069,7 @@ impl App {
                         let demo = ui::crosshair::demo(&self.settings.crosshair);
                         let crosshair = demo.as_ref().unwrap_or(&self.settings.crosshair);
                         let picture = ui::crosshair::picture(&ctx, crosshair);
-                        ui::crosshair::draw(&painter, c, crosshair, picture.as_ref());
+                        ui::crosshair::draw_with_target(&painter, c, crosshair, picture.as_ref(), combat_target_color);
                     }
                     if self.settings.camera.show_mouselook_instructions {
                         // LLViewerWindow::drawMouselookInstructions: the way
