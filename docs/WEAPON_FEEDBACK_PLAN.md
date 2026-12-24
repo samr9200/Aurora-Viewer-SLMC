@@ -22,3 +22,19 @@ The Combat crosshair should show the spread of a compatible scripted weapon and 
 ## Validate the prototype
 
 Exercise movement, crouch, burst buildup and recovery, reload completion and interruption, and weapon swaps. Check missing replies and incompatible versions. Confirm that ordinary firing sends no continuous telemetry and that an unsupported viewer receives no spread or reload messages.
+
+## Planned theme and effect color customization
+
+Add an extra theme color control for the secondary color used in effect gradients, alongside the existing accent, background and text colors. Expose any additional gradient colors needed for complete customization, while preserving the existing animation styles.
+
+All Aurora visual effects must follow the configured theme and effect colors. Audit rezzing grids, transitions, glows, pulses and animated gradients for fixed colors that bypass these settings. Include avatar name tags, their text, borders, backgrounds and decorative gradients, and the user's own minimap icon.
+
+The reported red accent and dark gray or black background still leave teal in the rezzing transition and purple and teal in avatar name tags. These are examples to verify during implementation.
+
+- [ ] Provide controls for the secondary effect color and any additional gradient colors.
+- [ ] Make every Aurora effect use the selected colors and derived shades.
+- [ ] Make avatar name tags and the user's own minimap icon follow the theme colors.
+- [ ] Verify all effects with a red accent and dark gray or black background, checking for unintended fixed teal or purple colors.
+- [ ] Persist the choices across launches and provide a reset to defaults.
+
+This feature is planned. Content authored by residents retains its own colors.
