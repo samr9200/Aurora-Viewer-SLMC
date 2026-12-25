@@ -797,6 +797,8 @@ pub struct Settings {
     pub build: crate::build::BuildSettings,
     /// Camera (Firestorm "Move & View › View").
     pub camera: crate::camera::CameraSettings,
+    pub combat: crate::world::combat::Settings,
+    pub group_colors: crate::world::group_colors::Settings,
     /// The crosshair in mouselook (ShowCrosshairs; #1166).
     pub crosshair: crate::ui::crosshair::Settings,
     /// Size and appearance of the ordinary mouse pointer.
@@ -3007,6 +3009,8 @@ impl Default for Settings {
             dev_toolbox: None,
             build: Default::default(),
             camera: Default::default(),
+            combat: Default::default(),
+            group_colors: Default::default(),
             crosshair: Default::default(),
             pointer: Default::default(),
             joystick: Default::default(),

@@ -1,10 +1,10 @@
-// Aurora LSL Bridge query and posing-consent services v1.44: the Legacy Viewer's getZOffsets
+// Aurora LSL Bridge query, posing-consent, and Combat2 services. The Legacy Viewer's getZOffsets
 // and getScriptInfo equivalents (fsradar.cpp, fs_resources/EBEDD1D2-*.lsltxt,
 // originally LGPL 2.1). A separate script beside the movement controller:
 // Mono gives each script its own 64 KB, and a query can never halt Movelock.
 // It has its own HTTP-in URL and token, and never touches physics.
 string FOLDER = "__FOLDER__";
-string VERSION = "1.45";
+string VERSION = "1.48";
 string gURL;
 key gToken;
 key gURLRequest;
@@ -27,6 +27,109 @@ string gGrantedText;
 string gStopped;
 integer gPaired;
 float gNextHello;
+integer COMBAT_LOG_CHANNEL = 2147483646;
+key COMBAT_LOG_SOURCE = "45e0fcfa-2268-4490-a51c-3e51bdfe80d1";
+integer gCombatListener;
+integer gCombatSequence;
+integer gCombatMask;
+
+setCombatMask(integer mask) {
+    gCombatMask = mask;
+    if (mask && !gCombatListener)
+        gCombatListener = llListen(COMBAT_LOG_CHANNEL, "", COMBAT_LOG_SOURCE, "");
+    if (!mask && gCombatListener) {
+        llListenRemove(gCombatListener);
+        gCombatListener = 0;
+    }
+}
+
+sendCombat(string batch) {
+    llOwnerSay("<auroraCombat>[" + batch + "]</auroraCombat>");
+}
+
+// A DEATH has no damage amount by itself. Use the matching final DAMAGE
+// immediately preceding it in the same simulator batch, when present.
+float combatDeathDamage(list events, integer at, key target, key actor, string kind) {
+    integer i;
+    for (i = at - 1; i >= 0; --i) {
+        string row = llList2String(events, i);
+        key owner = (key)llJsonGetValue(row, ["owner"]);
+        if (!validKey(owner)) owner = (key)llJsonGetValue(row, ["source"]);
+        if ((key)llJsonGetValue(row, ["target"]) == target && owner == actor) {
+            if (llJsonGetValue(row, ["event"]) == "DEATH") return 0.0;
+            if (llJsonGetValue(row, ["event"]) == "DAMAGE"
+                && llJsonGetValue(row, ["type"]) == kind
+                && llJsonValueType(row, ["damage"]) == JSON_NUMBER)
+                return (float)llJsonGetValue(row, ["damage"]);
+        }
+    }
+    return 0.0;
+}
+
+combatLog(string message) {
+    if (llJsonValueType(message, []) != JSON_ARRAY) return;
+    list events = llJson2List(message);
+    integer count = llGetListLength(events);
+    string batch;
+    integer i;
+    for (i = 0; i < count; ++i) {
+        string row = llList2String(events, i);
+        string kind = llJsonGetValue(row, ["event"]);
+        if (kind == "DAMAGE" || kind == "DEATH") {
+            key target = (key)llJsonGetValue(row, ["target"]);
+            key actor = (key)llJsonGetValue(row, ["owner"]);
+            if (!validKey(actor)) actor = (key)llJsonGetValue(row, ["source"]);
+            integer outgoing = (gCombatMask & 1) && actor == gOwner && target != gOwner;
+            integer death = kind == "DEATH";
+            if (validKey(target) && validKey(actor)
+                && ((death && ((gCombatMask & 2) || outgoing))
+                    || (!death && outgoing && llGetAgentSize(target) != ZERO_VECTOR))) {
+                list fields = ["event", kind, "target", (string)target, "owner", (string)actor, "agent", 1];
+                if (llJsonValueType(row, ["damage"]) == JSON_NUMBER)
+                    fields += ["damage", (float)llJsonGetValue(row, ["damage"])];
+                else if (death) {
+                    float finalDamage = combatDeathDamage(events, i, target, actor, llJsonGetValue(row, ["type"]));
+                    if (finalDamage > 0.0) fields += ["damage", finalDamage];
+                }
+                if (llJsonValueType(row, ["type"]) == JSON_NUMBER)
+                    fields += ["type", (integer)llJsonGetValue(row, ["type"])];
+                string entry = llList2Json(JSON_OBJECT, fields);
+                if (llStringLength(batch) + llStringLength(entry) > 950) {
+                    sendCombat(batch);
+                    batch = "";
+                }
+                if (batch != "") batch += ",";
+                batch += entry;
+            }
+        }
+    }
+    if (batch != "") sendCombat(batch);
+}
+
+// Public attachments carry an object's group. A non-null group agreed by
+// the sampled attachments is evidence of the avatar's current active group.
+// Empty, conflicting, or unavailable observations are omitted.
+key activeGroup(key avatar) {
+    if (llGetAgentSize(avatar) == ZERO_VECTOR) return NULL_KEY;
+    list parts = llGetAttachedList(avatar);
+    key group = NULL_KEY;
+    integer count = llGetListLength(parts);
+    if (count > 4) count = 4;
+    integer i;
+    for (i = 0; i < count; ++i) {
+        key part = llList2Key(parts, i);
+        if (validKey(part)) {
+            list details = llGetObjectDetails(part, [OBJECT_GROUP]);
+            if (llGetListLength(details) == 1) {
+                key observed = llList2Key(details, 0);
+                if (!validKey(observed)) return NULL_KEY;
+                if (validKey(group) && observed != group) return NULL_KEY;
+                group = observed;
+            }
+        }
+    }
+    return group;
+}
 
 // Forget every consent: after a reset, a detach or a region change.
 forgetPoses() {
@@ -64,6 +167,8 @@ announce() {
     if (gPaired && llGetAttached() && gURL != "") llOwnerSay("<auroraBridgeQuery>" + VERSION + "|" + FOLDER + "|" + gURL + "|" + (string)gToken + "</auroraBridgeQuery>");
 }
 requestURL() {
+    setCombatMask(0);
+    gCombatSequence = 0;
     llSetTimerEvent(0.0);
     llReleaseURL(gURL);
     gURL = "";
@@ -83,7 +188,20 @@ initialize() {
     requestURL();
 }
 query(key request, string kind, string targets) {
-    if (kind == "pose") {
+    if (kind == "combat") {
+        list fields = llParseStringKeepNulls(targets, [","], []);
+        integer sequence = (integer)llList2String(fields, 0);
+        integer mask = (integer)llList2String(fields, 1);
+        if (!llGetAttached() || sequence <= 0 || mask < 0 || mask > 3
+            || targets != (string)sequence + "," + (string)mask) {
+            llHTTPResponse(request, 400, "invalid"); return;
+        }
+        if (sequence > gCombatSequence) {
+            gCombatSequence = sequence;
+            setCombatMask(mask);
+        }
+        llHTTPResponse(request, 200, "[]");
+    } else if (kind == "pose") {
         // ask: the consent dialog, its texts in base64 in the poser's language;
         // forget: the request or the consent ended on the viewer's side.
         list fields = llParseStringKeepNulls(targets, [","], []);
@@ -108,7 +226,7 @@ query(key request, string kind, string targets) {
         }
         poseListeners();
         llHTTPResponse(request, 200, "[]");
-    } else if (kind == "altitudes") {
+    } else if (kind == "altitudes" || kind == "activegroups") {
         // Comma-separated 36-character keys, read at a fixed stride.
         integer length = llStringLength(targets);
         integer count = (length + 1) / 37;
@@ -121,12 +239,17 @@ query(key request, string kind, string targets) {
             key avatar = llGetSubString(targets, at, at + 35);
             // A key is true only when it is a valid, non-null UUID.
             if (avatar) {
-                list details = llGetObjectDetails(avatar, [OBJECT_POS]);
-                // Adjacent avatars can be found within the simulator's documented
-                // neighbouring zone. Empty results remain unknown, never zero.
-                if (llGetListLength(details) == 1) {
-                    vector position = llList2Vector(details, 0);
-                    output += ",\"" + (string)avatar + "\"," + (string)position.z;
+                if (kind == "activegroups") {
+                    key group = activeGroup(avatar);
+                    if (validKey(group)) output += ",\"" + (string)avatar + "\",\"" + (string)group + "\"";
+                } else {
+                    list details = llGetObjectDetails(avatar, [OBJECT_POS]);
+                    // Adjacent avatars can be found within the simulator's documented
+                    // neighbouring zone. Empty results remain unknown, never zero.
+                    if (llGetListLength(details) == 1) {
+                        vector position = llList2Vector(details, 0);
+                        output += ",\"" + (string)avatar + "\"," + (string)position.z;
+                    }
                 }
             } else { llHTTPResponse(request, 400, "invalid"); return; }
         }
@@ -156,12 +279,16 @@ query(key request, string kind, string targets) {
 
 default {
     // Login restores script globals before attach; revoke old pairing at once.
-    on_rez(integer start) { gPaired = FALSE; }
+    on_rez(integer start) {
+        gPaired = FALSE;
+        setCombatMask(0);
+    }
     state_entry() { if (llGetAttached()) initialize(); }
     attach(key wearer) {
         if (wearer) initialize();
         else {
             gPaired = FALSE;
+            setCombatMask(0);
             llListenRemove(gListener);
             forgetPoses();
             gListener = 0;
@@ -182,6 +309,11 @@ default {
         }
     }
     listen(integer channel, string name, key sender, string message) {
+        if (channel == COMBAT_LOG_CHANNEL) {
+            if (gCombatMask && gPaired && llGetAttached() && sender == COMBAT_LOG_SOURCE)
+                combatLog(message);
+            return;
+        }
         if (channel == POSE_DIALOG_CHANNEL || channel == STOP_CHANNEL) {
             // The resident's own answer: dialog buttons and local chat come
             // from their avatar's key, which no object can speak as.

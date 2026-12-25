@@ -8,6 +8,7 @@ pub mod avatars;
 pub mod build;
 pub mod camera;
 pub mod chat;
+pub mod combat;
 pub mod commands;
 pub mod confirmations;
 pub mod controls;
@@ -107,6 +108,7 @@ pub fn draw(cx: &mut Cx, page: Page, tab: usize) {
         Page::Aurora => aurora::page(cx, tab),
         Page::Graphics => graphics::page(cx, tab),
         Page::Camera => camera::page(cx, tab),
+        Page::Combat => combat::page(cx),
         Page::Vr => vr::page(cx),
         Page::Avatars => avatars::page(cx, tab),
         Page::Build => build::page(cx, tab),

@@ -1523,17 +1523,20 @@ when unfocused") is ignored during a screenshot.
   Legacy Viewer's four corners (crosshairs.tga) at twice their size (the
   default 16 px). The preferences' preview shows the same mark over a dark
   and a bright patch: `AURORA_DEMO_OPTIONS=camera/2:crosshair` opens the
-  group and scrolls down to its last row, the image. For `target`, combine
-  with `AURORA_DEMO_MOUSELOOK_COMBAT=1`: the cross uses the target
-  indicator’s colour whenever the indicator is visible, otherwise the
-  configured crosshair colour. Turning away restores the original colour.
+  group and scrolls down to its last row, the image. For `target`, set
+  `AURORA_DEMO_MOUSELOOK_COMBAT=1` and `AURORA_DEMO_CAMERA=ml-floor`, then
+  capture frames `616,674`. At frame 616 the cross matches the visible target
+  indicator. At frame 674 the camera has turned down, the target indicator
+  is gone, and the cross returns to its configured colour. The session's normal
+  **Target color** setting is in **Preferences › World and rendering › Combat**.
 - **`AURORA_DEMO_MOUSELOOK_COMBAT=1`**: Preferences › Camera › Mouselook ›
   Combat aids and Target markers on for the session, nothing saved. With
   `AURORA_DEMO_CAMERA=ml` and a capture at frame 624: the name and distance
   of the demo avatar ahead show 150 px under the crosshair while it stands in
   the narrow box ahead; arrows on the edges of the window point toward the
   avatars in range out of view, in their minimap colours (the demo's avatars
-  all stand in view, so none shows there).
+  all stand in view, so none shows there). See [Combat preferences](COMBAT.md)
+  for offline Combat2 feedback, rez queue, shoulder camera and ADS captures.
 - **`AURORA_DEMO_AVATAR_TRAVEL=<mode>`**: at frame 600, `menu` opens
   the violet wolf's avatar menu; the other modes dispatch Go to or Follow. `go`
   keeps the initial destination and ends within 2 m; `follow` keeps the

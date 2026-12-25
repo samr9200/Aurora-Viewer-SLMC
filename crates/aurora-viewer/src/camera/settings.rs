@@ -508,6 +508,14 @@ pub struct CameraSettings {
     /// hold to the next (`_NACL_MLFovValues` y; mouselook_zoom.rs); none
     /// until the wheel set one, the hold then keeping the normal angle.
     pub mouselook_zoom_fov: Option<f32>,
+    pub combat_shoulder: bool,
+    pub shoulder_side: f32,
+    pub shoulder_back: f32,
+    pub shoulder_height: f32,
+    pub combat_ads: bool,
+    pub ads_fov_degrees: f32,
+    pub ads_sensitivity: f32,
+    pub ads_transition_ms: f32,
     /// FSEnableRightclickMenuInMouselook: Alt + right click opens the
     /// context menu in mouselook (otherwise the right button only zooms).
     pub mouselook_alt_right_menu: bool,
@@ -606,6 +614,14 @@ impl Default for CameraSettings {
             wheel_exits_mouselook: true,
             // no zoom until the wheel is turned once while the button is held
             mouselook_zoom_fov: None,
+            combat_shoulder: false,
+            shoulder_side: 0.55,
+            shoulder_back: 1.8,
+            shoulder_height: 0.2,
+            combat_ads: false,
+            ads_fov_degrees: 32.0,
+            ads_sensitivity: 0.55,
+            ads_transition_ms: 180.0,
             mouselook_alt_right_menu: false,
             show_mouselook_instructions: true,
             mouselook_combat: false,
@@ -764,6 +780,12 @@ impl CameraSettings {
         self.offset_scale = fix(self.offset_scale, 0.5, 3.0, d.offset_scale);
         self.fov = fix(self.fov, 5.0f32.to_radians(), 175.0f32.to_radians(), d.fov);
         self.mouselook_zoom_fov = super::mouselook_zoom::sanitize(self.mouselook_zoom_fov);
+        self.shoulder_side = fix(self.shoulder_side, -1.5, 1.5, d.shoulder_side);
+        self.shoulder_back = fix(self.shoulder_back, 0.5, 4.0, d.shoulder_back);
+        self.shoulder_height = fix(self.shoulder_height, -0.5, 1.0, d.shoulder_height);
+        self.ads_fov_degrees = fix(self.ads_fov_degrees, 10.0, 100.0, d.ads_fov_degrees);
+        self.ads_sensitivity = fix(self.ads_sensitivity, 0.05, 2.0, d.ads_sensitivity);
+        self.ads_transition_ms = fix(self.ads_transition_ms, 0.0, 800.0, d.ads_transition_ms);
         self.zoom_time = fix(self.zoom_time, 0.0, 4.0, d.zoom_time);
         self.smoothing = fix(self.smoothing, *SMOOTHING_RANGE.start(), *SMOOTHING_RANGE.end(), d.smoothing);
         self.dynamic_strength = fix(self.dynamic_strength, 0.0, 30.0, d.dynamic_strength);

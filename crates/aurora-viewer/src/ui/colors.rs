@@ -329,7 +329,29 @@ pub fn range_color_in(p: &crate::theme::Palette, range: Option<f32>, r: crate::w
 /// `special_color_override` that tests no name.
 pub fn relation_tag(world: &World, id: &Uuid, name: &str) -> bool {
     let r = relation(world, id, is_linden(name), false);
-    world.avatar_marks.contains(id) || (get().relation_names && (r.linden || r.friend || r.blocked))
+    world.avatar_marks.contains(id)
+        || world.group_colors.color(world, id).is_some()
+        || (get().relation_names && (r.linden || r.friend || r.blocked))
+}
+
+/// Explicit individual mark, then the configured group color.
+pub fn avatar_override(world: &World, id: &Uuid) -> Option<Rgba> {
+    world
+        .rlva_shown_mark(id)
+        .map(|[r, g, b]| [r, g, b, 255])
+        .or_else(|| world.group_colors.color(world, id))
+}
+
+/// Same name color convention as the modern nameplate, for combat feedback.
+pub fn combat_name(world: &World, id: &Uuid, name: &str, p: &crate::theme::Palette) -> Color32 {
+    if let Some(color) = avatar_override(world, id) {
+        return text(color);
+    }
+    if let Some(color) = world.rlva_contact_appearance(id).nameplate_name {
+        return set_color(color);
+    }
+    let r = relation(world, id, is_linden_avatar(world, id, name), false);
+    super::nameplate::Role::of(r.own, r.blocked, r.linden, r.friend).name_color(p, &get())
 }
 
 /// The colour of a resident's mark (`world::avatar_marks`) as the maps draw
@@ -360,6 +382,9 @@ pub fn arrow_color(world: &World, id: &Uuid, name: &str) -> Color32 {
 pub fn tag_color(world: &World, id: &Uuid, name: &str, custom_display_name: bool) -> Color32 {
     if let Some([r, g, b]) = world.avatar_marks.get(id) {
         return text([r, g, b, 255]);
+    }
+    if let Some(color) = world.group_colors.color(world, id) {
+        return text(color);
     }
     let k = get();
     let r = relation(world, id, is_linden(name), false);
@@ -395,6 +420,9 @@ pub fn map_color(world: &World, id: &Uuid, name: &str) -> Color32 {
 pub fn map_color_by<S: AsRef<str>>(world: &World, id: &Uuid, name: impl FnOnce() -> S) -> Color32 {
     if let Some(color) = mark_color(world, id) {
         return color;
+    }
+    if let Some(color) = world.group_colors.color(world, id) {
+        return c(color);
     }
     if let Some(color) = world.rlva_contact_appearance(id).minimap {
         return set_color(color);

@@ -194,7 +194,6 @@ pub fn draw(painter: &Painter, c: Pos2, s: &Settings, picture: Option<&TextureHa
 fn target_tint(s: &Settings, target: Option<Color32>) -> Option<Color32> {
     let target = target.filter(|_| s.target_color)?;
     let [r, g, b, _] = target.to_srgba_unmultiplied();
-    // theme-guard: content — the user's crosshair and target colour
     Some(Color32::from_rgba_unmultiplied(r, g, b, s.color[3]))
 }
 
@@ -471,6 +470,9 @@ mod tests {
         s.color[3] = 128;
         assert_eq!(target_tint(&s, None), None);
         // theme-guard: content — expected crosshair colour
-        assert_eq!(target_tint(&s, Some(target)), Some(Color32::from_rgba_unmultiplied(50, 180, 90, 128)));
+        assert_eq!(
+            target_tint(&s, Some(target)),
+            Some(Color32::from_rgba_unmultiplied(50, 180, 90, 128))
+        );
     }
 }

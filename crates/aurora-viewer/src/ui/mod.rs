@@ -56,6 +56,7 @@ pub mod click_away_focus;
 pub mod close_key;
 pub mod color_picker;
 pub mod colors;
+pub mod combat_feedback;
 pub mod contact_markers;
 pub mod contacts;
 pub mod context;

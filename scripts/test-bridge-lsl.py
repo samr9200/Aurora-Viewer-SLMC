@@ -10,6 +10,7 @@ compiled memory budget. No network connection is made by the test harness.
 """
 
 import base64
+import json
 import unittest
 from pathlib import Path
 
@@ -35,6 +36,8 @@ DISCOVERY = private_channel(ROOT)
 # (aurora_net::bridge::query::POSE_STOP_CHANNEL).
 POSE_DIALOG = -0x40000000 - int(str(ROOT)[:7], 16)
 STOP_CHANNEL = 2525
+COMBAT_CHANNEL = 2147483646
+COMBAT_SOURCE = lummao.Key("45e0fcfa-2268-4490-a51c-3e51bdfe80d1")
 LEGACY_DISCOVERY = -184735219
 OBJECT_ROOT = 18
 REGION = 256
@@ -74,7 +77,13 @@ class Simulator:
 
     def reset(self):
         self.listeners.clear()
-        self.script = lummao.compile_script_file(SOURCE / self.filename)
+        compiled = lummao.convert_script((SOURCE / self.filename).read_bytes()).decode("utf-8")
+        # Lummao 0.5.2 can decode LSL's JSON sentinels as Windows-1252.
+        if "\xef\xb7" in compiled:
+            compiled = compiled.encode("cp1252").decode("utf-8")
+        environment = {}
+        exec(compiled, environment)
+        self.script = environment["Script"]()
         builtins = self.script.builtin_funcs
         functions = {
             "llGetAttached": lambda: self.attached,
@@ -254,7 +263,7 @@ class BridgeScripts(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(sim.messages, [])
                 await sim.probe()
                 self.assertEqual(len(sim.messages), 1)
-                self.assertIn("1.45|", sim.messages[0])
+                self.assertIn("1.48|", sim.messages[0])
                 await sim.probe()
                 self.assertEqual(len(sim.messages), 1, "duplicate probes must be throttled")
 
@@ -462,6 +471,62 @@ class BridgeScripts(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sim.responses[-1][2].split("|")[4], "0")
         self.assertEqual(sim.timer, 0.3)
 
+    async def test_combat_subscription_filters_batches_and_resets_with_the_endpoint(self):
+        sim = Simulator("query.lsl")
+        await sim.start()
+        await sim.grant()
+        token = sim.script.gToken
+        damage = {"event": "DAMAGE", "owner": str(OWNER), "target": str(OTHER), "damage": 27.5, "type": 0}
+        death = {"event": "DEATH", "owner": str(OTHER), "target": str(OWNER), "type": 0}
+        log = json.dumps([damage, death, dict(damage, owner=str(OTHER)), dict(damage, target=str(SEAT))])
+        sim.script.builtin_funcs["llGetAgentSize"] = lambda target: lummao.Vector(
+            (1.0, 1.0, 1.0) if target == OTHER else (0.0, 0.0, 0.0)
+        )
+
+        await sim.event("http_request", OTHER, "POST", f"query|{token}|combat|1,3")
+        self.assertEqual(sim.responses[-1][1], 403)
+        self.assertFalse(sim.listening(COMBAT_CHANNEL))
+        await sim.probe()
+        await sim.event("http_request", OTHER, "POST", f"query|{OTHER}|combat|1,3")
+        self.assertEqual(sim.responses[-1][1], 403)
+        await sim.event("http_request", OTHER, "POST", f"query|{token}|combat|1,3")
+        self.assertEqual(sim.responses[-1][1:], (200, "[]"))
+        self.assertTrue(sim.listening(COMBAT_CHANNEL))
+        sim.messages.clear()
+        await sim.event("listen", COMBAT_CHANNEL, "", OTHER, log)
+        self.assertEqual(sim.messages, [])
+        await sim.event("listen", COMBAT_CHANNEL, "", COMBAT_SOURCE, log)
+        self.assertEqual(len(sim.messages), 1)
+        tag = sim.messages[0]
+        self.assertTrue(tag.startswith("<auroraCombat>") and tag.endswith("</auroraCombat>"))
+        self.assertEqual(
+            json.loads(tag.removeprefix("<auroraCombat>").removesuffix("</auroraCombat>")),
+            [dict(damage, agent=1), dict(death, agent=1)],
+        )
+        # Regional deaths get final damage from the exact preceding matching
+        # Combat2 event without forwarding unrelated regional damage.
+        sim.messages.clear()
+        fatal = dict(damage, target=str(OWNER), owner=str(OTHER), damage=45.0)
+        await sim.event("listen", COMBAT_CHANNEL, "", COMBAT_SOURCE, json.dumps([fatal, death]))
+        self.assertEqual(len(sim.messages), 1)
+        self.assertEqual(
+            json.loads(sim.messages[0].removeprefix("<auroraCombat>").removesuffix("</auroraCombat>")),
+            [dict(death, agent=1, damage=45.0)],
+        )
+        sim.messages.clear()
+        await sim.event("listen", COMBAT_CHANNEL, "", COMBAT_SOURCE, json.dumps([damage] * 10))
+        self.assertGreater(len(sim.messages), 1)
+        self.assertTrue(all(len(message.encode()) <= 1024 for message in sim.messages))
+        await sim.event("http_request", OTHER, "POST", f"query|{token}|combat|3,0")
+        await sim.event("http_request", OTHER, "POST", f"query|{token}|combat|2,3")
+        self.assertFalse(sim.listening(COMBAT_CHANNEL))
+        await sim.event("http_request", OTHER, "POST", f"query|{token}|combat|4,3")
+        self.assertTrue(sim.listening(COMBAT_CHANNEL))
+        await sim.event("changed", REGION)
+        self.assertFalse(sim.listening(COMBAT_CHANNEL))
+        await sim.event("http_request", OTHER, "POST", f"query|{token}|combat|5,3")
+        self.assertEqual(sim.responses[-1][1], 403)
+
     async def test_the_fast_timer_stops_with_the_motion_mode_and_the_lock(self):
         sim = Simulator("bridge.lsl")
         await sim.start()
@@ -475,6 +540,27 @@ class BridgeScripts(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sim.timer, 0.05)
         await sim.event("http_request", OTHER, "POST", f"lock|{sim.script.gToken}|3|1|1|0|0.00|0.00|0.00|0")
         self.assertEqual(sim.timer, 0.0, "the mode's timer stops when it is released")
+
+    async def test_active_group_requires_agreement_of_available_public_attachments(self):
+        sim = Simulator("query.lsl")
+        await sim.start()
+        await sim.grant()
+        await sim.probe()
+        group = lummao.Key("00000000-0000-0000-0000-000000000005")
+        parts = {ROOT: group, SEAT: group}
+        sim.script.builtin_funcs["llGetAgentSize"] = lambda target: lummao.Vector((1.0, 1.0, 1.0))
+        sim.script.builtin_funcs["llGetAttachedList"] = lambda target: [ROOT, SEAT] if target == OTHER else []
+        sim.script.builtin_funcs["llGetObjectDetails"] = lambda target, fields: [parts[target]] if target in parts else []
+        body = f"query|{sim.script.gToken}|activegroups|{OTHER},{OWNER}"
+        await sim.event("http_request", OTHER, "POST", body)
+        self.assertEqual(sim.responses[-1][1], 200)
+        self.assertEqual(json.loads(sim.responses[-1][2]), [str(OTHER), str(group)])
+        parts[SEAT] = OWNER
+        await sim.event("http_request", OTHER, "POST", body)
+        self.assertEqual(json.loads(sim.responses[-1][2]), [])
+        parts[SEAT] = NULL
+        await sim.event("http_request", OTHER, "POST", body)
+        self.assertEqual(json.loads(sim.responses[-1][2]), [])
 
     async def test_unpaired_region_services_never_forward_peer_traffic(self):
         sim = Simulator("query.lsl")

@@ -4639,7 +4639,15 @@ impl App {
         if self.world.received_items_event(&ev) {
             return;
         }
+        if matches!(ev, NetEvent::BridgeQueryReply { .. }) && self.bridge_runtime.event(&mut self.world, &ev, Instant::now()) {
+            return;
+        }
         if let NetEvent::BridgeQueryReply { request, result } = ev {
+            if crate::world::group_colors::receive_active(&mut self.world, request, &result, Instant::now()) {
+                self.bridge_runtime
+                    .query_reply(&self.world, result.as_ref().err().map(String::as_str), Instant::now());
+                return;
+            }
             let _ = self.sync_bridge_queries();
             if self.bridge_services.owns(request) {
                 let error = result.as_ref().err().map(String::as_str);
@@ -5985,7 +5993,8 @@ impl App {
         if self.camera.mouselook() {
             // Alt held: the grab tool has the free cursor, the view stays
             if !self.alt_cursor.free() {
-                self.camera.look(dx, dy, s, &mut self.world.agent);
+                let sensitivity = s * self.camera.ads_mouse_factor(&self.settings.camera);
+                self.camera.look(dx, dy, sensitivity, &mut self.world.agent);
             }
         } else if self.mouse_mode == MouseMode::Orbit {
             self.camera.orbit_drag(dx, dy, s, &mut self.world.agent);
@@ -10394,6 +10403,11 @@ impl App {
         if clicks > 0.0 && self.vr_mode == Some(crate::camera::VrView::FirstPerson) {
             return;
         }
+        if self.settings.camera.combat_ads && self.vr_mode.is_none() && self.camera.mouselook_zoom_held() {
+            // ADS takes its lens from Combat preferences. The legacy wheel
+            // zoom retains its own saved angle for use when ADS is off.
+            return;
+        }
         let aspect = self.view_aspect();
         if self.camera.scroll_mouselook_zoom(clicks, aspect) {
             return;
@@ -12399,6 +12413,32 @@ impl App {
     }
 
     fn frame(&mut self, event_loop: &ActiveEventLoop) {
+        self.world.group_colors.follow(&self.settings.group_colors);
+        let nearby_picker = self.options_ui.group_color_picker.is_some() && self.options_ui.group_color_tab == 1;
+        if self.in_world()
+            && ((self.settings.group_colors.enabled && !self.settings.group_colors.rules.is_empty()) || nearby_picker)
+            && self.world.group_colors.scan_due(Instant::now())
+        {
+            let endpoint = self.bridge_runtime.query_endpoint();
+            if let Some(command) = crate::world::group_colors::request_active(&mut self.world, endpoint, Instant::now()) {
+                self.send(command);
+            }
+            crate::world::group_colors::request_nearby(&mut self.world, nearby_picker);
+        }
+        let demo_combat = self.demo.then(crate::world::combat::demo_settings).flatten();
+        self.world
+            .combat
+            .follow(demo_combat.unwrap_or(&self.settings.combat), self.world.main_region);
+        if demo_combat.is_some() {
+            self.world.combat.demo_frame(self.frame_count, self.world.agent_id, Instant::now());
+        }
+        if self.demo && self.frame_count == 1 {
+            match std::env::var("AURORA_DEMO_COMBAT_CAMERA").as_deref() {
+                Ok("shoulder") => self.settings.camera.combat_shoulder = true,
+                Ok("ads") => self.settings.camera.combat_ads = true,
+                _ => {}
+            }
+        }
         if self.demo_shirts.is_some()
             && let Some(g) = &mut self.gfx
         {
@@ -14393,7 +14433,8 @@ impl App {
                 self.scene
                     .update_land_overlays(&mut gfx.renderer, &self.world, overlays, &self.palette);
                 self.scene.set_first_person(
-                    (self.camera.first_person_view() && studio_view.is_none()).then_some(self.settings.camera.show_avatar_in_mouselook),
+                    (self.camera.first_person_view() && !self.camera.shoulder_view() && studio_view.is_none())
+                        .then_some(self.settings.camera.show_avatar_in_mouselook),
                 );
                 self.scene.update_portal_clipping(&mut gfx.renderer, &self.world);
                 // (the frame's water clock, as FrameParams::time below)
@@ -21067,6 +21108,11 @@ impl App {
         let before_camera = self.settings.camera.clone();
         let shown = crate::frame_profile::step("options_state", started);
         let mut res = ui::options::show(ctx, p, &self.skin.icons, &mut self.settings, &mut self.options_ui, &mut open);
+        if open {
+            res.changed |= ui::options::group_color_picker::show(ctx, p, &mut self.options_ui, &mut self.settings, &mut self.world);
+        } else {
+            self.options_ui.group_color_picker = None;
+        }
         crate::frame_profile::step("options_show", shown);
         let _after = crate::frame_profile::Scope::new("options_after");
         if res.show_contacts_tab_on {
@@ -21903,17 +21949,10 @@ impl App {
                 let combat =
                     self.settings.camera.mouselook_combat || (self.demo && std::env::var_os("AURORA_DEMO_MOUSELOOK_COMBAT").is_some());
                 let combat_target_color = if self.camera.mouselook() && !bare && combat {
+                    let (eye, direction) = self.camera.combat_aim();
                     let mut camera = self.settings.camera.clone();
                     camera.mouselook_iff |= self.demo && std::env::var_os("AURORA_DEMO_MOUSELOOK_COMBAT").is_some();
-                    ui::mouselook_combat::draw(
-                        &ctx,
-                        &p,
-                        &self.world,
-                        projector,
-                        self.camera.position,
-                        self.camera.forward(),
-                        &camera,
-                    )
+                    ui::mouselook_combat::draw(&ctx, &p, &self.world, projector, eye, direction, &camera)
                 } else {
                     None
                 };
@@ -23060,6 +23099,28 @@ impl App {
                 }
                 // (a first-person VR entry is mouselook underneath: its
                 // crosshair and instructions stay off the desktop mirror)
+                if !vr_active && !bare {
+                    let preview = self.panels.settings && self.options_ui.page == ui::options::Page::Combat;
+                    let mut demo_feedback = self.world.combat.settings.clone();
+                    let feedback = if self.demo && !preview {
+                        &mut demo_feedback
+                    } else {
+                        &mut self.settings.combat
+                    };
+                    if ui::combat_feedback::draw(
+                        &ctx,
+                        &p,
+                        &self.world,
+                        &mut self.emoji,
+                        Instant::now(),
+                        self.camera.mouselook() && !self.alt_cursor.free(),
+                        preview,
+                        feedback,
+                    ) && !self.demo
+                    {
+                        self.settings.save();
+                    }
+                }
                 if self.camera.mouselook() && !vr_active {
                     let c = ctx.content_rect().center();
                     let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("xhair")));
@@ -25717,7 +25778,27 @@ impl ApplicationHandler for App {
                     let logged_in = self.world.login.as_ref().map(|l| l.agent_id);
                     self.options_ui.restore = Some(ui::options::backup::Pending::new(backup, logged_in));
                 }
-                ui::options::demo(&mut self.options_ui, &value);
+                if matches!(value.as_str(), "avatars:group-colors" | "avatars:group-picker") {
+                    use crate::world::group_colors::{Group, Rule};
+                    let id = uuid::Uuid::from_u128(1);
+                    self.settings.group_colors.enabled = true;
+                    self.settings.group_colors.rules = vec![Rule {
+                        id,
+                        name: "New Rome".into(),
+                        color: [79, 139, 230, 255],
+                        groups: vec![Group {
+                            id: crate::demo::DEMO_GROUP1,
+                            name: "Aurora Builders".into(),
+                        }],
+                    }];
+                    ui::options::demo(&mut self.options_ui, "avatars:search=faction color");
+                    if value == "avatars:group-picker" {
+                        self.options_ui.group_color_picker = Some(id);
+                        self.options_ui.group_color_picker_raise = true;
+                    }
+                } else {
+                    ui::options::demo(&mut self.options_ui, &value);
+                }
             }
             if let Ok(mode) = std::env::var("AURORA_DEMO_UNINSTALL") {
                 self.uninstall_demo(&mode);

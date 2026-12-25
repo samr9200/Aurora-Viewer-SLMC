@@ -69,6 +69,9 @@ pub struct Profiles {
 }
 
 impl Profiles {
+    pub(crate) fn requested_or_pending(&self, id: &Uuid) -> bool {
+        self.requested.contains(id) || self.pending.contains(id)
+    }
     pub fn get(&self, id: &Uuid) -> Option<&AvatarProfile> {
         self.map.get(id)
     }

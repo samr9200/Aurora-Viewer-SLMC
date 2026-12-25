@@ -936,3 +936,7 @@ import-try-look-full-tip = The file's whole materials: normal, metal and roughne
 import-try-look-upload-tip = What the mesh upload keeps: its faces' colours, and their textures with Include textures.
 ui-options-crosshair-target-color = Target colour
 ui-options-crosshair-target-color-tip = Use the colour of the current target shown by Mouselook combat aids. Requires Combat aids to be enabled.
+combat-feed-names = Avatar name colours
+group-colors-enabled = Colour by faction
+group-colors-help = Colour avatars, map markers and combat names by faction. Prefer the active group inferred from public attachments; use public profile groups when unavailable.
+group-colors-rules = Faction colour rules

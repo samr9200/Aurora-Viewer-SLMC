@@ -42,6 +42,11 @@ const MAX_REPLY: usize = 4096;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Query {
+    /// Configure the wearer's Combat2 feed without changing movement state.
+    Combat {
+        sequence: i32,
+        mask: u8,
+    },
     /// `ask` shows the resident the consent dialog; `None` forgets the
     /// request or the consent (cancelled, timed out, the resident left).
     Pose {
@@ -50,6 +55,7 @@ pub enum Query {
         ask: Option<PoseDialog>,
     },
     Altitudes(Vec<Uuid>),
+    ActiveGroups(Vec<Uuid>),
     ScriptInfo(Uuid),
     ObjectInfo(Uuid),
 }
@@ -189,8 +195,11 @@ pub struct ObjectInfo {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Reply {
+    Combat,
     Pose,
     Altitudes(Vec<Altitude>),
+    /// Public attachment group observations, keyed by the requested avatar.
+    ActiveGroups(Vec<(Uuid, Uuid)>),
     ScriptInfo(ScriptInfo),
     ObjectInfo(Box<ObjectInfo>),
 }
@@ -198,13 +207,14 @@ pub enum Reply {
 impl Query {
     pub fn valid(&self) -> bool {
         match self {
+            Self::Combat { sequence, mask } => *sequence > 0 && *mask <= 3,
             Self::Pose { request, target, ask } => {
                 !request.is_nil()
                     && !target.is_nil()
                     && ask.as_ref().is_none_or(PoseDialog::valid)
                     && self.body(Uuid::nil()).len() <= MAX_BODY
             }
-            Self::Altitudes(ids) => {
+            Self::Altitudes(ids) | Self::ActiveGroups(ids) => {
                 !ids.is_empty()
                     && ids.len() <= MAX_AVATARS
                     && ids.iter().all(|id| !id.is_nil())
@@ -215,12 +225,17 @@ impl Query {
     }
     fn body(&self, token: Uuid) -> String {
         match self {
+            Self::Combat { sequence, mask } => format!("query|{token}|combat|{sequence},{mask}"),
             Self::Pose { request, target, ask } => match ask {
                 Some(dialog) => format!("query|{token}|pose|ask,{request},{target},{}", dialog.encode()),
                 None => format!("query|{token}|pose|forget,{request},{target}"),
             },
             Self::Altitudes(ids) => format!(
                 "query|{token}|altitudes|{}",
+                ids.iter().map(Uuid::to_string).collect::<Vec<_>>().join(",")
+            ),
+            Self::ActiveGroups(ids) => format!(
+                "query|{token}|activegroups|{}",
                 ids.iter().map(Uuid::to_string).collect::<Vec<_>>().join(",")
             ),
             Self::ScriptInfo(id) => format!("query|{token}|scripts|{id}"),
@@ -234,7 +249,24 @@ impl Query {
         let value: Value = serde_json::from_slice(bytes).ok()?;
         let values = value.as_array()?;
         match self {
+            Self::Combat { .. } => values.is_empty().then_some(Reply::Combat),
             Self::Pose { .. } => values.is_empty().then_some(Reply::Pose),
+            Self::ActiveGroups(requested) => {
+                if values.len() > requested.len() * 2 || values.len() % 2 != 0 {
+                    return None;
+                }
+                let mut seen = HashSet::new();
+                let mut out = Vec::new();
+                for pair in values.as_chunks::<2>().0 {
+                    let avatar = Uuid::parse_str(pair[0].as_str()?).ok()?;
+                    let group = Uuid::parse_str(pair[1].as_str()?).ok()?;
+                    if !requested.contains(&avatar) || !seen.insert(avatar) || group.is_nil() {
+                        return None;
+                    }
+                    out.push((avatar, group));
+                }
+                Some(Reply::ActiveGroups(out))
+            }
             Self::Altitudes(requested) => {
                 if values.len() > requested.len() * 2 || values.len() % 2 != 0 {
                     return None;
@@ -380,6 +412,20 @@ mod tests {
 
     fn id(n: u128) -> Uuid {
         Uuid::from_u128(n)
+    }
+
+    #[test]
+    fn active_groups_accept_only_requested_unique_non_null_observations() {
+        let query = Query::ActiveGroups(vec![id(1), id(2)]);
+        let encode = |pairs: Vec<Uuid>| serde_json::to_vec(&pairs).unwrap();
+        assert_eq!(
+            query.decode(&encode(vec![id(1), id(30)])),
+            Some(Reply::ActiveGroups(vec![(id(1), id(30))]))
+        );
+        assert!(query.decode(&encode(vec![id(3), id(30)])).is_none());
+        assert!(query.decode(&encode(vec![id(1), Uuid::nil()])).is_none());
+        assert!(query.decode(&encode(vec![id(1), id(30), id(1), id(31)])).is_none());
+        assert_eq!(query.decode(b"[]"), Some(Reply::ActiveGroups(Vec::new())));
     }
     fn dialog(question: &str) -> PoseDialog {
         PoseDialog::new(question, "Yes", "No", "You can stop at any time.", "Stop", "Posing stopped.")

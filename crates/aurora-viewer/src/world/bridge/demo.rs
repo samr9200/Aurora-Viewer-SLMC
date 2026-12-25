@@ -102,6 +102,8 @@ impl Demo {
                     Err(aurora_i18n::tr!("bridge-script-info-missing").into())
                 } else {
                     Ok(match query {
+                        Query::Combat { .. } => Reply::Combat,
+                        Query::ActiveGroups(ids) => Reply::ActiveGroups(ids.iter().map(|id| (*id, crate::demo::DEMO_GROUP1)).collect()),
                         Query::Pose { .. } => Reply::Pose,
                         Query::Altitudes(ids) => Reply::Altitudes(
                             ids.iter()

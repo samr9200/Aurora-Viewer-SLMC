@@ -30,6 +30,15 @@ originally LGPL 2.1 only. This implementation uses Aurora's existing Rust
 combat indicator and crosshair rendering; no Soapstorm source was copied.
 All upstream copyright and licence notices remain in place.
 
+The combat HUD, rez queue warning and aiming preferences are Rust
+implementations inspired by Soapstorm's `fscombathitmarker.cpp`,
+`fsfloaterkillfeed.cpp`, `fsrezqueue.cpp` and Combat preferences, including
+Nexii's rez queue watch. The C++ headers identify the Phoenix Firestorm
+Viewer Source Code, originally LGPL 2.1 only. The Aurora bridge and the
+standalone diagnostic relay use the documented Second Life Combat2 log.
+The viewer accepts Soapstorm's
+`SSKF|` death event format for interoperability.
+
 ## Code derived from the Second Life viewer, Firestorm and Alchemy
 
 Many parts of this program are Rust ports of the Second Life viewer

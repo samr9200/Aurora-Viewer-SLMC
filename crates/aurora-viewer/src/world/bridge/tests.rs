@@ -2085,6 +2085,67 @@ fn a_region_change_right_after_the_handshake_never_reuses_the_old_region_url() {
 }
 
 #[test]
+fn combat_hud_uses_only_the_ready_worn_bridge_in_the_current_region() {
+    let mut sim = Simulator::new();
+    sim.ready();
+    let region = sim.world.main_region;
+    sim.world.combat.follow(
+        &crate::world::combat::Settings {
+            hitmarkers: true,
+            damage_reports: true,
+            kill_feed: true,
+            ..Default::default()
+        },
+        region,
+    );
+    sim.bridge.update_combat(&sim.world, sim.now);
+    assert!(matches!(
+        sim.bridge.commands.pop(),
+        Some(NetCommand::BridgeQuery {
+            query: Query::Combat { sequence: 1, mask: 3 },
+            ..
+        })
+    ));
+    let me = sim.world.agent_id;
+    let target = crate::demo::DEMO_LOUP;
+    let mut chat = ChatMessage {
+        source_type: ChatSourceType::Object,
+        source_id: Uuid::new_v4(),
+        owner_id: me,
+        chat_type: ChatType::OwnerSay,
+        from_name: String::new(),
+        region,
+        position: Default::default(),
+        message: format!(
+            r#"<auroraCombat>[{{"event":"DAMAGE","target":"{target}","owner":"{me}","damage":27.5,"type":8}},{{"event":"DEATH","target":"{target}","owner":"{me}","damage":27.5,"type":8}}]</auroraCombat>"#
+        ),
+    };
+    assert!(sim.bridge.event(&mut sim.world, &NetEvent::Chat(chat.clone()), sim.now));
+    assert!(sim.world.combat.hit.is_none() && sim.world.combat.kills.is_empty());
+    chat.source_id = sim.bridge.object;
+    chat.region = None;
+    assert!(sim.bridge.event(&mut sim.world, &NetEvent::Chat(chat.clone()), sim.now));
+    assert!(sim.world.combat.hit.is_none() && sim.world.combat.kills.is_empty());
+    chat.region = region;
+    assert!(sim.bridge.event(&mut sim.world, &NetEvent::Chat(chat), sim.now));
+    let hit = sim.world.combat.hit.as_ref().expect("combat hit");
+    assert!(hit.kill);
+    assert_eq!(hit.damage, 27.5);
+    assert_eq!(hit.damage_type, Some(8));
+    let kill = sim.world.combat.kills.front().expect("combat kill");
+    assert_eq!((kill.victim, kill.damage, kill.damage_type), (target, Some(27.5), Some(8)));
+    sim.world.combat.follow(&Default::default(), region);
+    sim.bridge.update_combat(&sim.world, sim.now);
+    assert!(matches!(
+        sim.bridge.commands.pop(),
+        Some(NetCommand::BridgeQuery {
+            query: Query::Combat { sequence: 2, mask: 0 },
+            ..
+        })
+    ));
+}
+
+#[test]
 fn a_dead_query_url_is_hidden_until_an_authenticated_new_hello_without_touching_the_motor() {
     let mut sim = Simulator::new();
     sim.ready();

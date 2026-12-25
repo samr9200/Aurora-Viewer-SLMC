@@ -59,7 +59,11 @@ pub fn draw(
             continue;
         }
         let name = world.avatar_name(&s.id);
-        let color = crate::ui::colors::arrow_color(world, &s.id, name.as_deref().unwrap_or_default());
+        let color = if names_hidden {
+            crate::ui::colors::arrow_color(world, &s.id, name.as_deref().unwrap_or_default())
+        } else {
+            crate::ui::colors::combat_name(world, &s.id, name.as_deref().unwrap_or_default(), p)
+        };
         if settings.mouselook_iff {
             let clip = proj.view_proj * s.position.extend(1.0);
             if let Some((at, false, direction)) = super::minimap::beacon_marker(clip, inner, proj) {

@@ -28,7 +28,7 @@
 //! The library-copy/attach/script-upload sequence follows FSLSLBridge
 //! (indra/newview/fslslbridge.cpp, originally LGPL 2.1).
 use super::{World, inventory::FetchState};
-use aurora_net::bridge::{Ack, Command, Endpoint, Motion};
+use aurora_net::bridge::{Ack, Command, Endpoint, Motion, query::Query};
 use aurora_net::build::{BuildCmd, TaskItem};
 use aurora_net::inventory::operations::{CopyItem, Mutation, Operation};
 use aurora_net::{ChatMessage, ChatSourceType, ChatType, NetCommand, NetEvent};
@@ -49,11 +49,11 @@ pub const NAME: &str = "#Aurora Bridge v1.0";
 pub(crate) const POINT: u8 = 31;
 // Stable inventory/script names let upgrades replace the existing controller
 // instead of wearing two bridges with competing physics.
-const VERSION: &str = "1.45";
+const VERSION: &str = "1.48";
 /// The controller's and query script's owner-say tags, never shown in chat.
 /// `<auroraPortal>` is a 1.42 query script's, kept hidden until it is
 /// replaced: portals are this viewer's own and no longer relayed.
-const PRIVATE_TAGS: [&str; 9] = [
+const PRIVATE_TAGS: [&str; 10] = [
     // The retired IK relay's tags: a bridge made before its removal runs it
     // until `RETIRED_IK_NAME` is deleted from the worn object.
     "<auroraBridgeIK>",
@@ -61,6 +61,7 @@ const PRIVATE_TAGS: [&str; 9] = [
     "<auroraBridge>",
     "<auroraBridgeQuery>",
     "<auroraPose>",
+    "<auroraCombat>",
     "<auroraPortal>",
     "<auroraMoveLock>",
     "<auroraBridgeError>",
@@ -315,6 +316,14 @@ enum LockDelivery {
 
 const MODE_RETRY_INTERVAL: Duration = Duration::from_secs(5);
 
+struct CombatDelivery {
+    token: Uuid,
+    sequence: i32,
+    mask: u8,
+    request: Uuid,
+    retry_at: Option<Instant>,
+}
+
 #[derive(Default)]
 pub struct Bridge {
     agent: Uuid,
@@ -341,6 +350,7 @@ pub struct Bridge {
     query_script: Uuid,
     query_restarted: bool,
     query: Option<Endpoint>,
+    combat_delivery: Option<CombatDelivery>,
     query_candidate: Option<(ChatMessage, Instant)>,
     checked_script: Option<Instant>,
     detached: Option<Instant>,
@@ -442,6 +452,32 @@ impl Bridge {
     }
     pub fn query_endpoint(&self) -> Option<Endpoint> {
         self.available().then(|| self.query.clone()).flatten()
+    }
+    fn update_combat(&mut self, world: &World, now: Instant) {
+        let Some(endpoint) = self.query.as_ref().filter(|_| self.available()) else {
+            return;
+        };
+        let mask = world.combat.settings.bridge_mask();
+        let current = self.combat_delivery.as_ref().filter(|delivery| delivery.token == endpoint.token);
+        if current.map_or(mask == 0, |delivery| {
+            delivery.mask == mask && delivery.retry_at.is_none_or(|at| now < at)
+        }) {
+            return;
+        }
+        let sequence = current.map_or(1, |delivery| delivery.sequence.saturating_add(1));
+        let request = Uuid::new_v4();
+        self.combat_delivery = Some(CombatDelivery {
+            token: endpoint.token,
+            sequence,
+            mask,
+            request,
+            retry_at: None,
+        });
+        self.commands.push(NetCommand::BridgeQuery {
+            request,
+            endpoint: endpoint.clone(),
+            query: Query::Combat { sequence, mask },
+        });
     }
     /// Why the query service (posing requests, script information) is or is
     /// not usable, so a waiting button can say what is wrong. A worn bridge
@@ -968,6 +1004,9 @@ impl Bridge {
     }
     pub fn update(&mut self, world: &mut World, prefs: &Preferences, online: bool, now: Instant) {
         self.advance(world, prefs, online, now);
+        if online && !self.disabled && !self.user_detached {
+            self.update_combat(world, now);
+        }
         world.concealed_attachment = if online { self.concealed() } else { Uuid::nil() };
     }
     /// The item whose worn object the HUD pass leaves out: ours while the
@@ -1543,6 +1582,22 @@ impl Bridge {
                             Err(_) => {}
                         }
                     } else if chat.source_id == self.object {
+                        if self.available()
+                            && self.query.is_some()
+                            && chat.region == world.main_region
+                            && let Some(payload) = chat
+                                .message
+                                .strip_prefix("<auroraCombat>")
+                                .and_then(|s| s.strip_suffix("</auroraCombat>"))
+                            && world
+                                .worn_attachment(&self.item)
+                                .and_then(|i| world.objects.get(i))
+                                .is_some_and(|o| o.full_id == chat.source_id && Some(o.key.region) == world.main_region)
+                            && !world.chat_blocked(chat)
+                        {
+                            world.combat.batch(payload, world.agent_id, now);
+                            world.warm_combat_names(now);
+                        }
                         if chat.message.starts_with("<auroraPose>")
                             && self.available()
                             && world
@@ -1581,6 +1636,18 @@ impl Bridge {
                             self.error = Some(aurora_i18n::tr!("bridge-url-unavailable").into());
                         }
                     }
+                }
+                true
+            }
+            NetEvent::BridgeQueryReply { request, result }
+                if self.combat_delivery.as_ref().is_some_and(|delivery| delivery.request == *request) =>
+            {
+                if let Err(error) = result
+                    && let Some(delivery) = self.combat_delivery.as_mut()
+                    && self.query.as_ref().is_some_and(|endpoint| endpoint.token == delivery.token)
+                {
+                    delivery.retry_at = Some(now + MODE_RETRY_INTERVAL);
+                    self.query_reply(world, Some(error), now);
                 }
                 true
             }

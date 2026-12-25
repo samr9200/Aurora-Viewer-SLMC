@@ -439,8 +439,13 @@ fn plate_content(
             alert: !own && tc.max > 0 && (c > tc.max || over_area),
         })
     });
+    let mut appearance = world.rlva_contact_appearance(&id).clone();
+    if let Some([r, g, b, a]) = super::colors::avatar_override(world, &id) {
+        std::sync::Arc::make_mut(&mut appearance).nameplate_name =
+            Some(egui::Rgba::from(egui::Color32::from_rgba_unmultiplied(r, g, b, a)).to_array());
+    }
     Content {
-        appearance: world.rlva_contact_appearance(&id).clone(),
+        appearance,
         name,
         username,
         title: o.group_title().filter(|_| named && world.group_titles.shows(own)),

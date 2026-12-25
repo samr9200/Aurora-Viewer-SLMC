@@ -146,6 +146,8 @@ pub mod blocking;
 pub mod body;
 pub mod bubble_chat;
 pub mod calling_cards;
+pub mod combat;
+pub mod group_colors;
 pub mod object_motion_trace;
 pub mod shape_tween;
 
@@ -701,6 +703,8 @@ pub struct World {
     pub agent_id: Uuid,
     pub regions: HashMap<RegionHandle, Region>,
     pub main_region: Option<RegionHandle>,
+    pub combat: combat::State,
+    pub group_colors: group_colors::State,
     pub objects: ObjectStore,
     pub(crate) scripted_camera: crate::camera::follow::Sources,
     /// When the clocks of the regions were last advanced (`advance_motion`).
@@ -1358,6 +1362,8 @@ impl World {
             regions: HashMap::new(),
             main_region: None,
             objects: ObjectStore::default(),
+            combat: Default::default(),
+            group_colors: Default::default(),
             scripted_camera: Default::default(),
             motion_tick: Instant::now(),
             gltf_overrides: HashMap::new(),
@@ -5188,7 +5194,10 @@ impl World {
                             region.terrain_surface.transforms = *transforms;
                         }
                     }
-                    aurora_net::estate::EstateEvent::Stats { stats, .. } => self.on_sim_stats_alert(stats),
+                    aurora_net::estate::EstateEvent::Stats { handle, stats } => {
+                        self.combat.sim_stats(*handle, &stats.values, Instant::now());
+                        self.on_sim_stats_alert(stats);
+                    }
                     aurora_net::estate::EstateEvent::SimVersion { version, .. } => self.on_sim_version_alert(version),
                     _ => {}
                 }
@@ -5813,12 +5822,37 @@ impl World {
         }
     }
 
+    fn warm_combat_names(&mut self, now: Instant) {
+        if !(self.rlva.enabled() && self.rlva.has("shownames")) {
+            for kill in self.combat.kills.iter().take_while(|kill| kill.at == now) {
+                self.social.avatar_names.want(&kill.killer);
+                self.social.avatar_names.want(&kill.victim);
+            }
+        }
+    }
+
     fn on_chat(&mut self, c: ChatMessage) {
         // process_chat_from_simulator (llviewermessage.cpp) returns for a
         // blocked object, or an object of a blocked owner, before anything
         // else: its RLVa commands never reach RlvHandler either.
         if c.source_type == aurora_net::ChatSourceType::Object && self.chat_blocked(&c) {
             return;
+        }
+        if c.region == self.main_region {
+            let owned_attachment = c.chat_type == aurora_net::ChatType::OwnerSay
+                && c.owner_id == self.agent_id
+                && c.source_type == aurora_net::ChatSourceType::Object
+                && (c.message.starts_with("ACCB|") || c.message.starts_with("SSKF|"))
+                && self
+                    .objects
+                    .index_of_uuid(&c.source_id)
+                    .and_then(|index| self.objects.get(index))
+                    .is_some_and(|object| object.is_attachment() && object.owner_id == self.agent_id);
+            let now = Instant::now();
+            if self.combat.chat(&c, self.agent_id, owned_attachment, now) {
+                self.warm_combat_names(now);
+                return;
+            }
         }
         let controller_allowed = self.rlva_controller_chat_allowed(c.source_id);
         if c.source_type == aurora_net::ChatSourceType::Object

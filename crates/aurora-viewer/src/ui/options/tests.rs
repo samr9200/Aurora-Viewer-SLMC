@@ -3195,12 +3195,18 @@ fn a_folded_row_link_unfolds_and_lights_that_row() {
     folded_row_link_lights("name_tag_show_seconds", Page::Avatars, 1);
 }
 
+#[test]
+fn combat_feed_position_and_group_color_rules_are_reachable() {
+    folded_row_link_lights("combat.feed_position", Page::Combat, 0);
+    folded_row_link_lights("group_colors.rules", Page::Avatars, 1);
+}
+
 /// A row behind two folded cogs (a cog's row inside another cog) opens
 /// both: with its own cog only, it stayed hidden behind the outer one.
 #[test]
 fn a_row_behind_two_folded_cogs_opens_both() {
     folded_row_link_lights("script_editor.include_directory", Page::Build, 2);
-    folded_row_link_lights("camera.mouselook_iff_range", Page::Camera, 2);
+    folded_row_link_lights("camera.mouselook_iff_range", Page::Combat, 2);
 }
 
 /// Opens the link to `path` with every cog closed, and checks it opens its

@@ -105,6 +105,7 @@ pub enum Page {
     #[default]
     Graphics,
     Camera,
+    Combat,
     Vr,
     Avatars,
     Build,
@@ -130,10 +131,11 @@ pub enum Page {
 }
 
 impl Page {
-    pub const ALL: [Page; 25] = [
+    pub const ALL: [Page; 26] = [
         Page::Aurora,
         Page::Graphics,
         Page::Camera,
+        Page::Combat,
         Page::Vr,
         Page::Avatars,
         Page::Build,
@@ -164,6 +166,7 @@ impl Page {
             Page::Aurora => "aurora",
             Page::Graphics => "graphics",
             Page::Camera => "camera",
+            Page::Combat => "combat",
             Page::Vr => "vr",
             Page::Avatars => "avatars",
             Page::Build => "build",
@@ -194,6 +197,7 @@ impl Page {
             Page::Aurora => aurora_i18n::tr!("ui-options-aurora"),
             Page::Graphics => aurora_i18n::tr!("ui-options-graphics"),
             Page::Camera => aurora_i18n::tr!("common-camera"),
+            Page::Combat => aurora_i18n::tr!("combat-preferences"),
             Page::Vr => aurora_i18n::tr!("vr-preferences-title"),
             Page::Avatars => aurora_i18n::tr!("ui-options-avatars"),
             Page::Build => aurora_i18n::tr!("common-build"),
@@ -225,6 +229,7 @@ impl Page {
             Page::Aurora => aurora_i18n::tr!("ui-options-aurora-intro"),
             Page::Graphics => aurora_i18n::tr!("ui-options-about-graphics"),
             Page::Camera => aurora_i18n::tr!("ui-options-about-camera"),
+            Page::Combat => aurora_i18n::tr!("combat-preferences-about"),
             Page::Vr => aurora_i18n::tr!("vr-preferences-about"),
             Page::Avatars => aurora_i18n::tr!("ui-options-about-avatars"),
             Page::Build => aurora_i18n::tr!("ui-options-about-build-page"),
@@ -255,6 +260,7 @@ impl Page {
             Page::Aurora => "sparkles-filled",
             Page::Graphics => "device-desktop-filled",
             Page::Camera => "camera-filled",
+            Page::Combat => "camera-filled",
             Page::Vr => "device-vision-pro-filled",
             Page::Avatars => "user-filled",
             // the build tools' icon (Command_Build_Icon)
@@ -480,6 +486,13 @@ pub struct ShareOffer {
 
 #[derive(Default)]
 pub struct OptionsUi {
+    pub group_color_picker: Option<uuid::Uuid>,
+    pub group_color_name: String,
+    pub group_color_tab: usize,
+    pub group_color_search: String,
+    pub group_color_query: Option<uuid::Uuid>,
+    pub group_color_selection: Option<uuid::Uuid>,
+    pub group_color_picker_raise: bool,
     saved_graphics: saved_graphics::Editor,
     pub current_parcel: Option<crate::world::parcel_visibility::Entry>,
     pub selected_parcel: Option<crate::world::parcel_visibility::Entry>,
@@ -726,6 +739,8 @@ pub struct OptionsUi {
     pub backup_status: String,
     pub restore_status: String,
 }
+
+pub mod group_color_picker;
 
 impl OptionsUi {
     /// What the app tells Preferences about the world, for a second window

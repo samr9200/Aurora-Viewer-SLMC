@@ -187,6 +187,90 @@ pub fn page(cx: &mut Cx, tab: usize) {
                     cx.color(tr!("ui-options-ignored"), "", &field!(colors.tag_muted));
                     cx.color("Linden Lab", "", &field!(colors.tag_linden));
                 });
+                cx.toggle(tr!("group-colors-enabled"), tr!("group-colors-help"), &field!(group_colors.enabled));
+                cx.subs(!cx.s.group_colors.enabled, |cx| {
+                    let p = cx.p;
+                    cx.wide()
+                        .row_with(tr!("group-colors-rules"), "", &field!(group_colors.rules), |ui, settings, st, _| {
+                            let rules = &mut settings.group_colors.rules;
+                            let mut changed = false;
+                            ui.vertical(|ui| {
+                                ui.horizontal(|ui| {
+                                    let input = ui.add(
+                                        egui::TextEdit::singleline(&mut st.group_color_name)
+                                            .hint_text(tr!("group-colors-name"))
+                                            .desired_width(180.0),
+                                    );
+                                    let add = crate::ui::widgets::action_button_if(
+                                        ui,
+                                        &p,
+                                        "plus",
+                                        tr!("group-colors-add"),
+                                        crate::ui::widgets::ActionKind::Primary,
+                                        egui::vec2(0.0, 26.0),
+                                        !st.group_color_name.trim().is_empty(),
+                                    )
+                                    .clicked()
+                                        || (input.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
+                                    let name = st.group_color_name.trim();
+                                    if add && !name.is_empty() && !rules.iter().any(|rule| rule.name.eq_ignore_ascii_case(name)) {
+                                        rules.push(crate::world::group_colors::Rule {
+                                            id: uuid::Uuid::new_v4(),
+                                            name: name.to_owned(),
+                                            color: p.violet_light.to_array(),
+                                            groups: Vec::new(),
+                                        });
+                                        st.group_color_name.clear();
+                                        changed = true;
+                                    }
+                                });
+                                let mut remove = None;
+                                for rule in rules.iter_mut() {
+                                    ui.push_id(rule.id, |ui| {
+                                        ui.horizontal(|ui| {
+                                            changed |= ui.add(egui::TextEdit::singleline(&mut rule.name).desired_width(132.0)).changed();
+                                            changed |= swatch(ui, &p, rule.id, &mut rule.color);
+                                            if crate::ui::widgets::flat_button(ui, &p, tr!("group-colors-remove")).clicked() {
+                                                remove = Some(rule.id);
+                                            }
+                                        });
+                                        let mut remove_group = None;
+                                        for group in &rule.groups {
+                                            ui.horizontal(|ui| {
+                                                ui.label(&group.name);
+                                                if crate::ui::widgets::icon_button(ui, &p, "x", tr!("group-colors-remove"), true) {
+                                                    remove_group = Some(group.id);
+                                                }
+                                            });
+                                        }
+                                        if let Some(id) = remove_group {
+                                            rule.groups.retain(|group| group.id != id);
+                                            changed = true;
+                                        }
+                                        if crate::ui::widgets::action_button(
+                                            ui,
+                                            &p,
+                                            "plus",
+                                            tr!("group-colors-assign"),
+                                            crate::ui::widgets::ActionKind::Flat,
+                                            egui::vec2(0.0, 26.0),
+                                        )
+                                        .clicked()
+                                        {
+                                            st.group_color_picker = Some(rule.id);
+                                            st.group_color_selection = None;
+                                            st.group_color_picker_raise = true;
+                                        }
+                                    });
+                                }
+                                if let Some(id) = remove {
+                                    rules.retain(|rule| rule.id != id);
+                                    changed = true;
+                                }
+                            });
+                            changed
+                        });
+                });
                 let p = cx.p;
                 let only = if classic { "" } else { tr!("ui-options-tag-colors-classic-only") };
                 for (label, f) in [

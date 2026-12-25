@@ -520,6 +520,9 @@ pub struct Camera {
     drag_zoom: Option<DragZoom>,
     /// The right button held in mouselook (`mouselook_zoom.rs`).
     ml_zoom: mouselook_zoom::MouselookZoom,
+    ads_blend: f32,
+    /// Unshifted eye and target while the desktop draws the shoulder view.
+    shoulder_aim: Option<(Vec3, Vec3)>,
     gamepad_ml_zoom: mouselook_zoom::GamepadZoom,
     /// mCameraVirtualPositionAgent: camera target before the FOV push-out.
     virtual_position: Vec3,
@@ -667,6 +670,8 @@ impl Default for Camera {
             current_fov_zoom: 0.0,
             drag_zoom: None,
             ml_zoom: Default::default(),
+            ads_blend: 0.0,
+            shoulder_aim: None,
             gamepad_ml_zoom: Default::default(),
             virtual_position: Vec3::ZERO,
             anim: None,
@@ -1042,6 +1047,10 @@ impl Camera {
     /// The viewing angle before FOV correction: mouse/gamepad mouselook
     /// zoom, a retained flycam lens, or the setting (CameraAngle).
     fn base_fov(&self, s: &CameraSettings) -> f32 {
+        if self.mouselook() && s.combat_ads && self.vr_mode.is_none() {
+            let blend = self.ads_blend * self.ads_blend * (3.0 - 2.0 * self.ads_blend);
+            return s.fov + (s.ads_fov_degrees.to_radians().min(s.fov) - s.fov) * blend;
+        }
         match self.ml_zoom.angle().or_else(|| self.gamepad_ml_zoom.angle()) {
             Some(angle) if self.mouselook() => angle,
             _ => self
@@ -1103,6 +1112,26 @@ impl Camera {
 
     pub fn mouselook_zoom_held(&self) -> bool {
         self.ml_zoom.angle().is_some()
+    }
+
+    pub fn combat_aim(&self) -> (Vec3, Vec3) {
+        if let Some((eye, focus)) = self.shoulder_aim {
+            (eye, (focus - eye).normalize_or(Vec3::X))
+        } else {
+            (self.position, self.forward())
+        }
+    }
+
+    pub fn shoulder_view(&self) -> bool {
+        self.shoulder_aim.is_some()
+    }
+
+    pub fn ads_mouse_factor(&self, s: &CameraSettings) -> f32 {
+        if self.mouselook() && self.vr_mode.is_none() && s.combat_ads {
+            1.0 + (s.ads_sensitivity - 1.0) * self.ads_blend
+        } else {
+            1.0
+        }
     }
 
     fn follow_rotation(&self, agent: &AgentState) -> Quat {
@@ -2684,6 +2713,21 @@ impl Camera {
 
     /// Once per frame, after the avatar moved (LLAgentCamera::updateCamera).
     pub fn update(&mut self, world: &mut World, s: &CameraSettings, f: &FrameInput) {
+        if let Some((eye, focus)) = self.shoulder_aim.take() {
+            self.position = eye;
+            self.target = focus;
+        }
+        let aiming = s.combat_ads
+            && self.mouselook()
+            && self.vr_mode.is_none()
+            && (self.mouselook_zoom_held() || self.gamepad_ml_zoom.angle().is_some());
+        let goal = if aiming { 1.0 } else { 0.0 };
+        if s.ads_transition_ms <= 0.0 || !self.mouselook() {
+            self.ads_blend = goal;
+        } else {
+            let step = f.dt.max(0.0) * 1000.0 / s.ads_transition_ms;
+            self.ads_blend += (goal - self.ads_blend).clamp(-step, step);
+        }
         self.update_moving(world, s, f);
         // the imposed view, over whatever the frame did to the camera
         if let Some(fixed) = self.fixed_view {
@@ -2697,6 +2741,40 @@ impl Camera {
             // (the roll is left alone: `view` and `up` ignore it while the
             // view is imposed, and it is the user's tilt to find afterwards)
         }
+        if self.fixed_view.is_none()
+            && s.combat_shoulder
+            && self.mouselook()
+            && self.vr_mode.is_none()
+            && self.flycam.is_none()
+            && !world.agent.is_sitting()
+            && !self.rlva.preset_locked
+        {
+            self.apply_shoulder_view(world, s);
+        }
+    }
+
+    fn apply_shoulder_view(&mut self, world: &World, s: &CameraSettings) {
+        let eye = self.position;
+        let forward = self.forward();
+        let right = forward.cross(Vec3::Z).normalize_or(-Vec3::Y);
+        let mut offset = right * s.shoulder_side - forward * s.shoulder_back + Vec3::Z * s.shoulder_height;
+        if !s.disable_constraints && self.collide_plane != Vec4::ZERO {
+            let normal = self.collide_plane.truncate();
+            let before = normal.dot(eye) - self.collide_plane.w;
+            let delta = normal.dot(offset);
+            if before * (before + delta) < 0.0 {
+                offset *= (-before / delta - CAMERA_COLLIDE_EPSILON).max(0.0);
+            }
+        }
+        let mut camera = eye + offset;
+        if let Some(ground) = world.ground_height(camera) {
+            camera.z = camera.z.max(ground + 0.1);
+        }
+        self.shoulder_aim = Some((eye, self.target));
+        self.position = camera;
+        // Keep scripted mouselook controls at the unshifted eye. Converge
+        // the desktop view with that ray at ordinary aiming distances.
+        self.target = eye + forward * 30.0;
     }
 
     /// The imposed view lifted: the camera back where its own motion left it.
@@ -3873,7 +3951,7 @@ impl Camera {
     /// Seated orientations are local to the seat in AgentUpdate.
     pub fn head_rotation(&self, agent: &AgentState) -> Quat {
         let rotation = if self.mouselook() {
-            let at = self.forward();
+            let (_, at) = self.combat_aim();
             let left = self.view_up().cross(at).normalize_or(Vec3::Y);
             let up = at.cross(left).normalize_or(Vec3::Z);
             Quat::from_mat3(&glam::Mat3::from_cols(at, left, up))
@@ -8811,6 +8889,38 @@ mod tests {
         assert_eq!(cam.fov_y, normal);
         // without the button the wheel is the usual one
         assert!(!cam.scroll_mouselook_zoom(1.0, aspect));
+    }
+
+    #[test]
+    fn combat_camera_preserves_the_scripted_aim_and_eases_ads() {
+        let mut settings = CameraSettings::default();
+        let mut world = world_at(Vec3::new(128.0, 128.0, 25.0));
+        let mut cam = Camera::default();
+        cam.change_to_mouselook(&mut world.agent, &settings, false);
+        let input = frame(1.0 / 60.0);
+        cam.update(&mut world, &settings, &input);
+        let (eye, aim) = cam.combat_aim();
+        let normal = cam.fov_y;
+        settings.combat_shoulder = true;
+        settings.combat_ads = true;
+        cam.press_mouselook_zoom(&settings, input.aspect);
+        cam.update(&mut world, &settings, &input);
+        assert!(cam.shoulder_view());
+        assert!(cam.position.distance(eye) > 0.5);
+        assert!(cam.combat_aim().0.distance(eye) < 1e-5);
+        assert!(cam.combat_aim().1.distance(aim) < 1e-5);
+        assert!(cam.fov_y < normal && cam.fov_y > settings.ads_fov_degrees.to_radians());
+        for _ in 0..20 {
+            cam.update(&mut world, &settings, &input);
+        }
+        assert!((cam.fov_y - settings.ads_fov_degrees.to_radians()).abs() < 1e-5);
+        assert!((cam.ads_mouse_factor(&settings) - settings.ads_sensitivity).abs() < 1e-5);
+        assert!(cam.release_mouselook_zoom(&mut settings));
+        for _ in 0..20 {
+            cam.update(&mut world, &settings, &input);
+        }
+        assert!((cam.fov_y - normal).abs() < 1e-5);
+        assert!(settings.mouselook_zoom_fov.is_none());
     }
 
     #[test]

@@ -579,10 +579,14 @@ impl Object {
     }
 
     pub fn group_title(&self) -> Option<String> {
+        self.group_title_ref().map(str::to_owned)
+    }
+
+    pub(crate) fn group_title_ref(&self) -> Option<&str> {
         for line in self.name_values.lines() {
             let mut it = line.splitn(5, ' ');
             if it.next() == Some("Title") {
-                return it.nth(3).map(|s| s.trim().to_owned()).filter(|s| !s.is_empty());
+                return it.nth(3).map(str::trim).filter(|s| !s.is_empty());
             }
         }
         None
