@@ -234,18 +234,31 @@ impl Role {
     /// names are colored by relation (Preferences › Colors, off by default,
     /// shared with the classic tags; the human's choice of 2026-10-14).
     pub fn name_color(self, p: &Palette, k: &ColorSettings) -> Color32 {
-        use crate::ui::colors::c;
+        self.relation_color(k).map_or(p.ink, crate::ui::colors::c)
+    }
+
+    pub(crate) fn relation_color(self, k: &ColorSettings) -> Option<crate::settings::Rgba> {
         if !k.relation_names {
-            return p.ink;
+            return None;
         }
         match self {
-            Role::Resident => p.ink,
-            Role::Own => c(k.tag_me),
-            Role::Friend => c(k.tag_friend),
-            Role::Linden => c(k.tag_linden),
-            Role::Blocked => c(k.tag_muted),
+            Role::Resident => None,
+            Role::Own => Some(k.tag_me),
+            Role::Friend => Some(k.tag_friend),
+            Role::Linden => Some(k.tag_linden),
+            Role::Blocked => Some(k.tag_muted),
         }
     }
+}
+
+/// Tint the plate with its winning identity while retaining explicit
+/// contact-set surface customization.
+pub(crate) fn tint_identity(appearance: &mut crate::world::contact_sets::Appearance, color: crate::settings::Rgba) {
+    let [r, g, b, a] = color;
+    let linear = egui::Rgba::from(Color32::from_rgba_unmultiplied(r, g, b, a)).to_array();
+    appearance.nameplate_name = Some(linear);
+    appearance.border.get_or_insert(linear);
+    appearance.background.get_or_insert(linear);
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -358,7 +371,45 @@ impl Distance {
 
 /// A live editor preview shares the live geometry, contrast and badge code.
 pub fn preview(ui: &mut egui::Ui, p: &Palette, appearance: std::sync::Arc<crate::world::contact_sets::Appearance>) {
+    preview_identity(
+        ui,
+        p,
+        appearance,
+        aurora_i18n::tr!("contact-visual-sample-name"),
+        Some(aurora_i18n::tr!("contact-visual-sample-title")),
+        Role::Friend,
+        false,
+        false,
+    );
+}
+
+/// The same nameplate painter for a configurable sample identity.
+pub(crate) fn preview_identity(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    appearance: std::sync::Arc<crate::world::contact_sets::Appearance>,
+    name: &str,
+    title: Option<&str>,
+    role: Role,
+    friend_tint: bool,
+    use_glass: bool,
+) {
     let (area, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 100.0), egui::Sense::hover());
+    paint_preview_identity(ui, p, appearance, name, title, role, friend_tint, use_glass, Pos2::new(area.center().x, area.bottom() - 12.0));
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn paint_preview_identity(
+    ui: &egui::Ui,
+    p: &Palette,
+    appearance: std::sync::Arc<crate::world::contact_sets::Appearance>,
+    name: &str,
+    title: Option<&str>,
+    role: Role,
+    friend_tint: bool,
+    use_glass: bool,
+    anchor: Pos2,
+) {
     let level = if appearance.size == crate::world::contact_sets::PlateSize::Reduced {
         Level::Compact
     } else {
@@ -366,24 +417,24 @@ pub fn preview(ui: &mut egui::Ui, p: &Palette, appearance: std::sync::Arc<crate:
     };
     let content = Content {
         appearance,
-        name: aurora_i18n::tr!("contact-visual-sample-name").to_owned(),
+        name: name.to_owned(),
         username: None,
-        title: Some(aurora_i18n::tr!("contact-visual-sample-title").to_owned()),
+        title: title.map(str::to_owned),
         detail: None,
-        role: Role::Friend,
+        role,
         presence: Presence::Online,
         in_voice: false,
         typing: false,
-        friend: true,
+        friend: role == Role::Friend,
         too_complex: false,
         render_never: false,
-        blocked: false,
+        blocked: role == Role::Blocked,
         mark: None,
         distance: None,
     };
     let tag = Tag {
         id: Uuid::nil(),
-        anchor: Pos2::new(area.center().x, area.bottom() - 12.0),
+        anchor,
         at: glam::Vec3::ZERO,
         distance: 5.0,
         fade: 1.0,
@@ -393,14 +444,15 @@ pub fn preview(ui: &mut egui::Ui, p: &Palette, appearance: std::sync::Arc<crate:
         picture: Picture::None,
     };
     let icons = crate::ui::icons::Icons::default();
-    let env = paint::Env::new(ui.painter(), p, &icons, ui.input(|i| i.time));
+    let mut env = paint::Env::new(ui.painter(), p, &icons, ui.input(|i| i.time));
+    env.friend = friend_tint.then(|| crate::ui::colors::c(crate::ui::colors::get().tag_friend));
     let state = paint::State {
         level,
         from: None,
         progress: 1.0,
         size_progress: 1.0,
         halo: None,
-        glass: 0.0,
+        glass: if use_glass && p.panel_alpha < 255 { 1.0 } else { 0.0 },
         hover: 0.0,
         grow: Vec2::ZERO,
         still: false,

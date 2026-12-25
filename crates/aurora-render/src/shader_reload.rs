@@ -26,9 +26,10 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 /// mask too: it shows an edit of shadow_plane.wgsl after a build only
 /// (`AURORA_SOFT_SHADOWS=0` leaves it out). A function, not
 /// a const table, so `env` is the one copy `crate::env_wgsl()` reads.
-fn files() -> [(&'static str, &'static str); 8] {
+fn files() -> [(&'static str, &'static str); 9] {
     [
-        ("common.wgsl", crate::common_wgsl()),
+        ("common.wgsl", crate::common_wgsl_base()),
+        ("surface_grid.wgsl", crate::SURFACE_GRID_WGSL),
         ("shadow_plane.wgsl", crate::shadow_plane_wgsl()),
         ("water_spectrum.wgsl", crate::water_spectrum_wgsl()),
         ("object.wgsl", crate::object_wgsl()),

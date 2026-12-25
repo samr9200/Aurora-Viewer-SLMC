@@ -110,6 +110,7 @@ pub fn draw(
         ctx.request_repaint_after(Duration::from_millis(100));
     }
     if !preview && (!settings.kill_feed || (world.rlva.enabled() && world.rlva.has("shownames"))) {
+        super::layout::park(ctx, egui::Id::unique(FEED_ID), true);
         return false;
     }
     feed(ctx, palette, world, emoji, now, preview, settings)
@@ -125,32 +126,185 @@ struct FeedRow {
     alpha: f32,
 }
 
+pub(crate) const FEED_ID: &str = "combat-feed";
+
+pub(crate) struct InlineFeed {
+    pub painter: egui::Painter,
+    pub rect: egui::Rect,
+    pub name: String,
+    pub tint: Color32,
+}
+
+fn sample_rows(p: &Palette, settings: &Settings, factions: &crate::world::group_colors::Settings, time: f64) -> Vec<FeedRow> {
+    let limit = settings.feed_entries.clamp(1, 15) as usize;
+    let duration = settings.feed_duration.clamp(2.0, 30.0);
+    let step = duration / limit as f32;
+    let phase = (time as f32).rem_euclid(step);
+    let first = factions
+        .rules
+        .first()
+        .filter(|_| factions.enabled)
+        .map_or(p.violet_light, |rule| colors::text(rule.color));
+    let second = factions
+        .rules
+        .get(1)
+        .filter(|_| factions.enabled)
+        .map_or(p.teal, |rule| colors::text(rule.color));
+    let actors = [("Corvexos", first), ("Wolf", second), ("Orion", p.ink)];
+    let events = [
+        (0, 1, 8, 45.0),
+        (1, 2, 102, 85.0),
+        (2, 0, 12, 25.0),
+        (0, 2, 3, 18.0),
+        (1, 0, 7, 63.0),
+    ];
+    let sequence = (time / step as f64).floor() as usize;
+    (0..limit)
+        .map(|i| {
+            let (killer, victim, kind, damage) = events[(sequence + events.len() - i % events.len()) % events.len()];
+            FeedRow {
+                killer: actors[killer].0.into(),
+                victim: actors[victim].0.into(),
+                killer_color: actors[killer].1,
+                victim_color: actors[victim].1,
+                damage_type: Some(kind),
+                damage: Some(damage),
+                alpha: (duration - phase - i as f32 * step).clamp(0.0, 1.0),
+            }
+        })
+        .collect()
+}
+
+type FeedLine = (Vec<(std::sync::Arc<egui::Galley>, Color32)>, f32, f32, f32);
+struct FeedLayout {
+    lines: Vec<FeedLine>,
+    size: f32,
+    gap: f32,
+    padding: egui::Vec2,
+    bounds: egui::Vec2,
+}
+
+fn layout_feed(painter: &egui::Painter, p: &Palette, settings: &Settings, rows: &[FeedRow]) -> FeedLayout {
+    let scale = settings.feed_scale.clamp(0.65, 2.0);
+    let size = 15.0 * scale;
+    let gap = 5.0 * scale;
+    let padding = vec2(9.0, 6.0) * scale;
+    let lines: Vec<FeedLine> = rows
+        .iter()
+        .map(|row| {
+            let text_color = |color: Color32| if settings.feed_names { color } else { p.ink };
+            let mut parts = vec![(row.killer.clone(), text_color(row.killer_color))];
+            if settings.feed_icons {
+                let icon = damage_icon(row.damage_type);
+                if !icon.is_empty() {
+                    parts.push((icon, p.ink));
+                }
+            }
+            if settings.feed_damage
+                && let Some(amount) = row.damage
+            {
+                let amount = format!("{amount:.1}");
+                parts.push((format!("−{}", amount.strip_suffix(".0").unwrap_or(&amount)), p.ink));
+            }
+            parts.push((row.victim.clone(), text_color(row.victim_color)));
+            if settings.feed_icons {
+                parts.push(("💀".into(), p.ink));
+            }
+            let layouts: Vec<_> = parts
+                .into_iter()
+                .map(|(text, color)| {
+                    (
+                        painter.layout_no_wrap(text, FontId::proportional(size), color.gamma_multiply(row.alpha)),
+                        color.gamma_multiply(row.alpha),
+                    )
+                })
+                .collect();
+            let width = layouts.iter().map(|(g, _)| g.size().x).sum::<f32>() + gap * layouts.len().saturating_sub(1) as f32;
+            let height = layouts.iter().map(|(g, _)| g.size().y).fold(0.0, f32::max);
+            (layouts, width, height, row.alpha)
+        })
+        .collect();
+    let width = lines.iter().map(|(_, w, _, _)| *w + padding.x * 2.0).fold(0.0, f32::max);
+    let height = lines.iter().map(|(_, _, h, _)| *h + padding.y * 2.0 + gap).sum::<f32>();
+    FeedLayout {
+        lines,
+        size,
+        gap,
+        padding,
+        bounds: vec2(width, height),
+    }
+}
+
+fn paint_feed(
+    painter: &egui::Painter,
+    p: &Palette,
+    emoji: &mut Emoji,
+    settings: &Settings,
+    layout: &FeedLayout,
+    rect: egui::Rect,
+    radius: egui::CornerRadius,
+) {
+    let opacity = settings.feed_opacity.clamp(0.0, 1.0);
+    let mut y = rect.top();
+    for (layouts, w, h, alpha) in &layout.lines {
+        let card_width = w + layout.padding.x * 2.0;
+        let x = if settings.feed_right {
+            rect.right() - card_width
+        } else {
+            rect.left()
+        };
+        let card = egui::Rect::from_min_size(pos2(x, y), vec2(card_width, h + layout.padding.y * 2.0));
+        let bg = Color32::from_rgba_unmultiplied(p.bar.r(), p.bar.g(), p.bar.b(), (255.0 * opacity * alpha) as u8);
+        painter.rect_filled(card, radius, bg);
+        let mut cursor = card.min + layout.padding;
+        for (galley, color) in layouts {
+            let width = galley.size().x;
+            emoji.paint_galley(painter, cursor, galley.clone(), layout.size, *color, *alpha);
+            cursor.x += width + layout.gap;
+        }
+        y += card.height() + layout.gap;
+    }
+}
+
+pub(crate) fn inline_preview(
+    ctx: &egui::Context,
+    p: &Palette,
+    emoji: &mut Emoji,
+    placement: InlineFeed,
+    settings: &crate::settings::Settings,
+) {
+    let rows = [FeedRow {
+        killer: placement.name,
+        victim: "Nova".into(),
+        killer_color: placement.tint,
+        victim_color: p.ink,
+        damage_type: Some(8),
+        damage: Some(45.0),
+        alpha: 1.0,
+    }];
+    let painter = placement.painter.with_clip_rect(placement.rect);
+    let layout = layout_feed(&painter, p, &settings.combat, &rows);
+    let pos = if settings.combat.feed_right {
+        pos2(placement.rect.right() - layout.bounds.x, placement.rect.top())
+    } else {
+        placement.rect.min
+    };
+    paint_feed(
+        &painter,
+        p,
+        emoji,
+        &settings.combat,
+        &layout,
+        egui::Rect::from_min_size(pos, layout.bounds),
+        ctx.global_style().visuals.window_corner_radius,
+    );
+}
+
 fn feed(ctx: &egui::Context, p: &Palette, world: &World, emoji: &mut Emoji, now: Instant, preview: bool, settings: &mut Settings) -> bool {
     let duration = settings.feed_duration.clamp(2.0, 30.0);
     let limit = settings.feed_entries.clamp(1, 15) as usize;
     let rows: Vec<_> = if preview {
-        let example_color = |name| match name {
-            "Corvexos" => p.violet_light,
-            "Wolf" => p.teal,
-            _ => p.ink,
-        };
-        [
-            ("Corvexos", "Wolf", 8, 45.0),
-            ("Wolf", "Orion", 102, 85.0),
-            ("Orion", "Corvexos", 12, 25.0),
-        ]
-        .into_iter()
-        .take(limit)
-        .map(|(killer, victim, kind, amount)| FeedRow {
-            killer: killer.into(),
-            victim: victim.into(),
-            killer_color: example_color(killer),
-            victim_color: example_color(victim),
-            damage_type: Some(kind),
-            damage: Some(amount),
-            alpha: 1.0,
-        })
-        .collect()
+        sample_rows(p, settings, world.group_colors.configured(), ctx.input(|i| i.time))
     } else {
         world
             .combat
@@ -186,121 +340,74 @@ fn feed(ctx: &egui::Context, p: &Palette, world: &World, emoji: &mut Emoji, now:
             })
             .collect()
     };
+    let id = egui::Id::unique(FEED_ID);
     if rows.is_empty() {
+        super::layout::park(ctx, id, true);
         return false;
     }
-    let screen = ctx.content_rect();
+    super::layout::park(ctx, id, false);
+    let screen = super::layout::move_area(ctx);
+    let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, id));
+    let layout = layout_feed(&painter, p, settings, &rows);
     let scale = settings.feed_scale.clamp(0.65, 2.0);
-    let size = 15.0 * scale;
-    let gap = 5.0 * scale;
-    let padding = vec2(9.0, 6.0) * scale;
-    let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("combat-feed-layout")));
-    let lines: Vec<_> = rows
-        .iter()
-        .map(|row| {
-            let text_color = |color: Color32| if settings.feed_names { color } else { p.ink };
-            let mut parts = vec![(row.killer.clone(), text_color(row.killer_color))];
-            if settings.feed_icons {
-                let icon = damage_icon(row.damage_type);
-                if !icon.is_empty() {
-                    parts.push((icon, p.ink));
-                }
-            }
-            if settings.feed_damage
-                && let Some(amount) = row.damage
-            {
-                let amount = format!("{amount:.1}");
-                parts.push((format!("−{}", amount.strip_suffix(".0").unwrap_or(&amount)), p.ink));
-            }
-            parts.push((row.victim.clone(), text_color(row.victim_color)));
-            if settings.feed_icons {
-                parts.push(("💀".into(), p.ink));
-            }
-            let layouts: Vec<_> = parts
-                .into_iter()
-                .map(|(text, color)| {
-                    (
-                        painter.layout_no_wrap(text, FontId::proportional(size), color.gamma_multiply(row.alpha)),
-                        color.gamma_multiply(row.alpha),
-                    )
-                })
-                .collect();
-            let width = layouts.iter().map(|(g, _)| g.size().x).sum::<f32>() + gap * layouts.len().saturating_sub(1) as f32;
-            let height = layouts.iter().map(|(g, _)| g.size().y).fold(0.0, f32::max);
-            (layouts, width, height, row.alpha)
-        })
-        .collect();
-    let width = lines
-        .iter()
-        .map(|(_, w, _, _)| *w + padding.x * 2.0)
-        .fold(if preview { 230.0 * scale } else { 0.0 }, f32::max);
-    let header = if preview { 60.0 * scale } else { 0.0 };
-    let height = header + lines.iter().map(|(_, _, h, _)| *h + padding.y * 2.0 + gap).sum::<f32>();
-    let bounds = vec2(width, height);
+    let header = if preview { 48.0 * scale } else { 0.0 };
+    let width = layout.bounds.x.max(if preview { 230.0 * scale } else { 0.0 });
+    let bounds = vec2(width, layout.bounds.y + header);
     let available = (screen.size() - bounds).max(vec2(0.0, 0.0));
-    let mut at = screen.min + available * vec2(settings.feed_position[0].clamp(0.0, 1.0), settings.feed_position[1].clamp(0.0, 1.0));
-    let area = egui::Area::new(egui::Id::unique("combat-feed"))
+    let at = screen.min + available * vec2(settings.feed_position[0].clamp(0.0, 1.0), settings.feed_position[1].clamp(0.0, 1.0));
+    let slot = super::layout::slot(ctx, id).content_size(ctx, bounds);
+    let mut area = egui::Area::new(id)
         .order(egui::Order::Foreground)
-        .fixed_pos(at)
+        .fade_in(false)
+        .movable(preview)
         .interactable(preview)
-        .movable(false)
-        .show(ctx, |ui| {
-            let (rect, response) = ui.allocate_exact_size(bounds, if preview { egui::Sense::drag() } else { egui::Sense::hover() });
-            let painter = ui.painter();
-            let radius = ui.visuals().window_corner_radius;
-            let opacity = settings.feed_opacity.clamp(0.0, 1.0);
-            let bg = |alpha: f32| Color32::from_rgba_unmultiplied(p.bar.r(), p.bar.g(), p.bar.b(), (255.0 * opacity * alpha) as u8);
-            let mut y = rect.top();
-            if preview {
-                painter.rect_filled(egui::Rect::from_min_size(rect.min, vec2(width, height)), radius, bg(1.0));
-                for (i, text) in [
-                    aurora_i18n::tr!("combat-feed-title"),
-                    aurora_i18n::tr!("combat-feed-preview"),
-                    aurora_i18n::tr!("combat-feed-drag"),
-                ]
-                .into_iter()
-                .enumerate()
-                {
-                    painter.text(
-                        rect.min + vec2(padding.x, (5.0 + i as f32 * 16.0) * scale),
-                        Align2::LEFT_TOP,
-                        text,
-                        FontId::proportional(if i == 0 { size } else { 12.0 * scale }),
-                        if i == 0 { p.ink } else { p.muted },
-                    );
-                }
-                y += header;
-            }
-            for (layouts, w, h, alpha) in lines {
-                let card_width = w + padding.x * 2.0;
-                let x = if settings.feed_right {
-                    rect.right() - card_width
-                } else {
-                    rect.left()
-                };
-                let card = egui::Rect::from_min_size(pos2(x, y), vec2(card_width, h + padding.y * 2.0));
-                if !preview {
-                    painter.rect_filled(card, radius, bg(alpha));
-                }
-                let mut cursor = card.min + padding;
-                for (galley, color) in layouts {
-                    let width = galley.size().x;
-                    emoji.paint_galley(painter, cursor, galley, size, color, alpha);
-                    cursor.x += width + gap;
-                }
-                y += card.height() + gap;
-            }
-            response
-        });
-    if preview && area.inner.dragged() {
-        at += ctx.input(|i| i.pointer.delta());
-        let offset = (at - screen.min).max(vec2(0.0, 0.0)).min(available);
-        settings.feed_position = [
+        .default_pos(at)
+        .constrain_to(slot.limits.unwrap_or(screen));
+    if let Some(pos) = slot.pos {
+        area = area.current_pos(pos);
+    }
+    let shown = area.show(ctx, |ui| {
+        let (rect, response) = ui.allocate_exact_size(bounds, egui::Sense::hover());
+        let painter = ui.painter();
+        let radius = ui.visuals().window_corner_radius;
+        if preview {
+            let title = egui::Rect::from_min_size(rect.min, vec2(width, header));
+            painter.rect_filled(title, radius, p.bar);
+            painter.text(
+                title.min + vec2(8.0, 6.0) * scale,
+                Align2::LEFT_TOP,
+                aurora_i18n::tr!("combat-feed-preview"),
+                FontId::proportional(layout.size),
+                p.ink,
+            );
+            painter.text(
+                title.min + vec2(8.0, 24.0) * scale,
+                Align2::LEFT_TOP,
+                aurora_i18n::tr!("combat-feed-snap-tip"),
+                FontId::proportional(12.0 * scale),
+                p.muted,
+            );
+        }
+        let rows_rect = egui::Rect::from_min_size(rect.min + vec2(0.0, header), vec2(width, layout.bounds.y));
+        paint_feed(painter, p, emoji, settings, &layout, rows_rect, radius);
+        response
+    });
+    let rect = shown.response.rect;
+    slot.shown(ctx, rect, false);
+    if preview {
+        ctx.request_repaint_after(Duration::from_millis(100));
+        let offset = (rect.min - screen.min).max(vec2(0.0, 0.0)).min(available);
+        let pos = [
             if available.x > 0.0 { offset.x / available.x } else { 0.0 },
             if available.y > 0.0 { offset.y / available.y } else { 0.0 },
         ];
+        let moved = shown.response.dragged() || shown.response.drag_stopped();
+        if moved {
+            settings.feed_position = pos;
+        }
+        return shown.response.drag_stopped();
     }
-    preview && area.inner.drag_stopped()
+    false
 }
 
 #[cfg(test)]

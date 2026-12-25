@@ -127,18 +127,20 @@ pub struct Input {
     body: Option<Arc<SkeletonBase>>,
     own: Vec<OwnInput>,
     textures: HashMap<Uuid, PreviewSource>,
+    compact: bool,
     /// Changes when the model would.
     pub key: u64,
 }
 
 impl Input {
-    pub fn capture(world: &World, scene: &Scene, groups: &[Group], place: Place) -> Input {
+    pub fn capture(world: &World, scene: &Scene, groups: &[Group], place: Place, compact: bool) -> Input {
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         let (worn, wearer) = match place {
             Place::Worn(avatar) => (true, Some(avatar)),
             Place::World => (false, None),
         };
         worn.hash(&mut hasher);
+        compact.hash(&mut hasher);
         let mut prims = Vec::new();
         let mut own: Vec<OwnInput> = Vec::new();
         'groups: for (g, group) in groups.iter().enumerate() {
@@ -153,7 +155,7 @@ impl Input {
                     break 'groups;
                 }
                 if let Some(prim) = raw_prim(world, scene, g, index, worn, wearer, skeleton) {
-                    hash_prim(&prim, &mut hasher);
+                    hash_prim(&prim, compact, &mut hasher);
                     prims.push(prim);
                 }
             }
@@ -180,19 +182,29 @@ impl Input {
             body,
             own,
             textures,
+            compact,
             // (0 is "no model yet")
             key: hasher.finish().max(1),
         }
     }
 }
 
-fn hash_prim(prim: &RawPrim, hasher: &mut impl Hasher) {
+// Keep rigged body geometry accurate. Smaller décor and rigid attachments
+// can use the same medium level of detail they use in the world.
+fn mesh_lod(compact: bool, rigged: bool) -> usize {
+    if compact && !rigged { 2 } else { 3 }
+}
+
+fn hash_prim(prim: &RawPrim, compact: bool, hasher: &mut impl Hasher) {
     prim.id.hash(hasher);
     match &prim.shape {
         Shape::Mesh { asset, data, skin } => {
             asset.hash(hasher);
             // a finer level that arrives makes another model
-            data.as_ref().and_then(|d| d.lod_section(3)).map(<[u8]>::len).hash(hasher);
+            data.as_ref()
+                .and_then(|d| d.lod_section(mesh_lod(compact, skin.is_some())))
+                .map(<[u8]>::len)
+                .hash(hasher);
             skin.as_ref().map(|s| s.joint_names.len()).hash(hasher);
         }
         Shape::Prim(params) => format!("{params:?}").hash(hasher),
@@ -418,16 +430,20 @@ struct Drawn {
 impl Input {
     /// The model; None when nothing of it can be drawn.
     pub fn prepare(self, lib: &AvatarLibrary, previous: Option<&StageModel>) -> Option<StageModel> {
+        let texture_side = if self.compact { 256 } else { TEXTURE_SIDE };
+        let detail = if self.compact { 2 } else { 3 };
+        // This job already runs on the scene pool. Avoid nesting a parallel
+        // image decode and its own worker scope inside Rayon joins.
         let images: HashMap<Uuid, (PreviewRevision, Arc<Image>)> = self
             .textures
-            .into_par_iter()
+            .into_iter()
             .filter_map(|(id, source)| {
                 let revision = source.image_revision();
                 let kept = previous.and_then(|p| p.images.get(&id));
                 let image = kept
                     .filter(|(r, _)| *r == revision)
                     .map(|(_, image)| image.clone())
-                    .or_else(|| source.image_at_size(id, TEXTURE_SIDE))
+                    .or_else(|| source.image_at_size(id, texture_side))
                     .or_else(|| kept.map(|(_, image)| image.clone()))?;
                 Some((id, (revision, image)))
             })
@@ -436,10 +452,10 @@ impl Input {
             .prims
             .par_iter()
             .map(|prim| {
-                let Shape::Mesh { asset, data, .. } = &prim.shape else {
+                let Shape::Mesh { asset, data, skin } = &prim.shape else {
                     return None;
                 };
-                let section = data.as_ref()?.lod_section(3)?;
+                let section = data.as_ref()?.lod_section(mesh_lod(self.compact, skin.is_some()))?;
                 let key = (*asset, section.len());
                 let faces = match previous.and_then(|p| p.meshes.get(&key)) {
                     Some(faces) => faces.clone(),
@@ -484,10 +500,10 @@ impl Input {
             let drawn = match (&prim.shape, decoded) {
                 (Shape::Mesh { .. }, Some((_, _, faces))) => mesh_faces(faces),
                 (Shape::Mesh { .. }, None) => continue,
-                (Shape::Prim(params), _) => prim_faces(&aurora_prim::generate_volume(params, aurora_prim::volume::DETAIL_SCALES[3])),
+                (Shape::Prim(params), _) => prim_faces(&aurora_prim::generate_volume(params, aurora_prim::volume::DETAIL_SCALES[detail])),
                 (Shape::Sculpt(params, map), _) => prim_faces(&aurora_prim::generate_sculpt(
                     params,
-                    aurora_prim::volume::DETAIL_SCALES[3],
+                    aurora_prim::volume::DETAIL_SCALES[detail],
                     map.width,
                     map.height,
                     map.components,

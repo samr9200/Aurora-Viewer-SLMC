@@ -94,6 +94,12 @@ pub mod object_flags {
     /// casting its shadow and in the reflections and probe captures, so
     /// that the subject keeps the scene's light (#2316).
     pub const UNSEEN: u32 = 512;
+    /// Collision-exempt world prim (inherited from the linkset root).
+    pub const PHANTOM: u32 = 1024;
+    /// The simulator assigned Physics Shape Type None to this instance.
+    pub const NO_COLLISION: u32 = 2048;
+    /// A mesh with no confirmed simulator physics shape, for cover visualization.
+    pub const COVER_PHYSICS_UNKNOWN: u32 = 4096;
 }
 
 /// `CullObject::state` of an avatar entry, set every frame by the scene.

@@ -481,6 +481,8 @@ impl GeometryArena {
     fn traced(device: &wgpu::Device, usage: wgpu::BufferUsages) -> wgpu::BufferUsages {
         if device.features().contains(crate::rt_shadows::FEATURES) {
             usage | wgpu::BufferUsages::BLAS_INPUT | wgpu::BufferUsages::STORAGE
+        } else if crate::cover_live::enabled() {
+            usage | wgpu::BufferUsages::STORAGE
         } else {
             usage
         }

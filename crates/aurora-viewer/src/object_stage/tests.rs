@@ -77,7 +77,7 @@ fn worn_input() -> (crate::world::World, Input) {
         std::env::temp_dir().join(format!("aurora-stage-{}", uuid::Uuid::new_v4())),
         world.avatar_lib.clone(),
     );
-    let input = Input::capture(&world, &scene, &groups, Place::Worn(wearer));
+    let input = Input::capture(&world, &scene, &groups, Place::Worn(wearer), false);
     (world, input)
 }
 
@@ -279,7 +279,7 @@ fn an_animesh_stands_on_its_own_skeleton() {
             .flatten();
         assert_eq!(wearer.is_some(), worn);
         let place = wearer.map_or(Place::World, Place::Worn);
-        let input = Input::capture(&world, &scene, std::slice::from_ref(&group), place);
+        let input = Input::capture(&world, &scene, std::slice::from_ref(&group), place, false);
         let model = input.prepare(&world.avatar_lib, None).expect("the head");
         let own: Vec<(uuid::Uuid, Vec<Mat4>)> = model.own().map(|(id, still)| (*id, still.to_vec())).collect();
         assert_eq!(own.len(), 1);

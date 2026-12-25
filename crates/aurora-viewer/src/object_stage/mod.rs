@@ -100,6 +100,8 @@ pub struct Stage {
     /// A rigged mesh worn after the objects (`build::Extra`), set by the
     /// caller before `update`.
     pub extra: Option<Extra>,
+    /// Small animated cards use smaller textures and a slower outfit refresh.
+    pub compact: bool,
     /// The model of `extra` last taken: another is not made to wait.
     extra_taken: usize,
     /// The `extra` the shown model carries, and that of the one under way.
@@ -121,6 +123,7 @@ impl Default for Stage {
             serial: 0,
             absent: Absent::Loading,
             extra: None,
+            compact: false,
             extra_taken: 0,
             extra_shown: None,
             extra_asked: None,
@@ -219,14 +222,15 @@ impl Stage {
             self.extra_taken = worn;
             self.looked = None;
         }
-        if self.asked.is_some() || self.looked.is_some_and(|at| now.duration_since(at) < LOOK_AGAIN) {
-            ctx.request_repaint_after(LOOK_AGAIN);
+        let look_again = if self.compact { Duration::from_secs(1) } else { LOOK_AGAIN };
+        if self.asked.is_some() || self.looked.is_some_and(|at| now.duration_since(at) < look_again) {
+            ctx.request_repaint_after(look_again);
             return;
         }
         self.looked = Some(now);
-        ctx.request_repaint_after(LOOK_AGAIN);
+        ctx.request_repaint_after(look_again);
         let groups: Vec<Group> = roots.iter().filter_map(group).collect();
-        let mut input = Input::capture(world, scene, &groups, place);
+        let mut input = Input::capture(world, scene, &groups, place, self.compact);
         if let Some(extra) = &self.extra {
             // (a model made again gives another key)
             let mut hasher = std::collections::hash_map::DefaultHasher::new();

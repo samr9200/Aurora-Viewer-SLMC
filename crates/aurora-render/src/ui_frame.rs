@@ -105,6 +105,35 @@ impl EguiFrame {
         });
     }
 
+    /// The resident combat previews in detached windows are rendered against
+    /// their own frame's arena before a delayed outside-window present.
+    pub(crate) fn resolve_combat_callbacks(&mut self, mut resolve: impl FnMut(&mut ClippedPrimitive, f32)) -> bool {
+        fn visit(shape: &mut egui::Shape, clip: egui::Rect, scale: f32, resolve: &mut impl FnMut(&mut ClippedPrimitive, f32)) -> bool {
+            match shape {
+                egui::Shape::Callback(callback) if crate::preview::combat::is(callback) => {
+                    let mut primitive = ClippedPrimitive {
+                        clip_rect: clip,
+                        primitive: Primitive::Callback(callback.clone()),
+                    };
+                    resolve(&mut primitive, scale);
+                    *shape = match primitive.primitive {
+                        Primitive::Mesh(mesh) if !mesh.is_empty() => egui::Shape::mesh(mesh),
+                        _ => egui::Shape::Noop,
+                    };
+                    true
+                }
+                egui::Shape::Vec(children) => children
+                    .iter_mut()
+                    .fold(false, |found, child| visit(child, clip, scale, resolve) || found),
+                _ => false,
+            }
+        }
+        let scale = self.pixels_per_point;
+        self.shapes.iter_mut().fold(false, |found, shape| {
+            visit(&mut shape.shape, shape.clip_rect, scale, &mut resolve) || found
+        })
+    }
+
     /// Same result as `egui::Context::tessellate` on the frame's shapes.
     pub(crate) fn tessellate(self) -> UiFrame {
         let EguiFrame {

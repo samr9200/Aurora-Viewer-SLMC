@@ -56,6 +56,12 @@ pub fn tabs(page: Page) -> Vec<&'static str> {
             aurora_i18n::tr!("common-behavior"),
             aurora_i18n::tr!("common-mouselook"),
         ],
+        Page::Combat => vec![
+            aurora_i18n::tr!("combat-tab-aiming"),
+            aurora_i18n::tr!("combat-active-targeting"),
+            aurora_i18n::tr!("combat-feedback"),
+            aurora_i18n::tr!("combat-tab-factions"),
+        ],
         Page::Controls => vec![aurora_i18n::tr!("ui-options-page-controls"), aurora_i18n::tr!("joystick-title")],
         Page::Gamepad => vec![
             aurora_i18n::tr!("joystick-gamepad-settings"),
@@ -108,7 +114,7 @@ pub fn draw(cx: &mut Cx, page: Page, tab: usize) {
         Page::Aurora => aurora::page(cx, tab),
         Page::Graphics => graphics::page(cx, tab),
         Page::Camera => camera::page(cx, tab),
-        Page::Combat => combat::page(cx),
+        Page::Combat => combat::page(cx, tab),
         Page::Vr => vr::page(cx),
         Page::Avatars => avatars::page(cx, tab),
         Page::Build => build::page(cx, tab),

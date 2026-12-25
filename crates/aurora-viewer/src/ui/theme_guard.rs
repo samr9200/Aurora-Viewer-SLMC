@@ -142,6 +142,14 @@ const RULES: &[Rule] = &[
     color(Find::Components("Color32::from_black_alpha(")),
     color(Find::Components("Color32::from_white_alpha(")),
     color(Find::NamedColor),
+    // Canonical brand colors belong in the skin's palette. Effects must
+    // resolve the user's gradient instead of embedding one of these hexes.
+    stock("#8B5CF6", "the theme's primary accent or effect ramp"),
+    stock("#4F46E5", "the theme's derived accent or effect ramp"),
+    stock("#5EEAD4", "the theme's secondary accent or effect ramp"),
+    stock("#A78BFA", "the theme's light accent or effect ramp"),
+    stock("#C4B5FD", "the theme's pale accent or effect ramp"),
+    stock("#818CF8", "the theme's light indigo or effect ramp"),
 ];
 
 /// Named colors that are not a value of appearance: nothing, and "not yet".

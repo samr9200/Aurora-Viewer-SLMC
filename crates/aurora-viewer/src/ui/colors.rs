@@ -140,6 +140,33 @@ struct Relation {
     blocked: bool,
 }
 
+impl Relation {
+    fn specific(&self) -> bool {
+        self.own || self.friend || self.linden || self.blocked
+    }
+}
+
+/// Shared faction/relation arbitration. A generic resident color is never
+/// an identity override, and explicit individual marks precede this choice.
+fn prioritized_faction(world: &World, id: &Uuid, has_relation: bool) -> Option<Rgba> {
+    if !faction_wins(world.group_colors.relation_priority(), has_relation) {
+        None
+    } else {
+        world.group_colors.color(world, id)
+    }
+}
+
+pub(crate) fn faction_wins(relation_priority: bool, has_relation: bool) -> bool {
+    !relation_priority || !has_relation
+}
+
+fn identity_override(world: &World, id: &Uuid, has_relation: bool) -> Option<Rgba> {
+    world
+        .rlva_shown_mark(id)
+        .map(|[r, g, b]| [r, g, b, 255])
+        .or_else(|| prioritized_faction(world, id, has_relation))
+}
+
 /// The relation the colours of `id` show. `linden`: what its name says;
 /// `im`: for a line of a private conversation. A resident whose name RLVa
 /// hides is nobody in particular, or a colour would name them:
@@ -273,6 +300,38 @@ pub fn bubble_text_color(world: &World, id: &Uuid, name: &str) -> Color32 {
     ))
 }
 
+/// The floating nearby-chat console's assigned avatar color, shared by
+/// its cards, pills and classic lines. Unassigned residents retain the
+/// console's regular colors; hidden speakers cannot reveal an identity.
+pub fn console_identity_color(line: &ChatLine, world: &World, sender: bool) -> Option<Color32> {
+    if !matches!(line.kind, ChatKind::Local(_) | ChatKind::Own(_)) || line.anonymous() {
+        return None;
+    }
+    let id = if matches!(line.kind, ChatKind::Own(_)) {
+        world.agent_id
+    } else {
+        line.source
+    };
+    let r = relation_of(world, &id, line.speaker, is_linden_avatar(world, &id, &line.from), false);
+    let contact = if sender {
+        contact_sender_color(line, world)
+    } else {
+        contact_chat_color(line, world)
+    };
+    if let Some(color) = identity_override(world, &id, r.specific() || contact.is_some()) {
+        return Some(text(color));
+    }
+    contact.or_else(|| {
+        if r.own {
+            None
+        } else if r.specific() {
+            Some(text(resident_message(&get(), &r)))
+        } else {
+            None
+        }
+    })
+}
+
 /// How opaque a nearby line is drawn: Preferences › Chat's factor for a
 /// line said beyond the say range, whole otherwise. LLViewerChat::getChatColor
 /// (indra/newview/llviewerchat.cpp) gives that factor as the line's alpha,
@@ -334,17 +393,20 @@ pub fn relation_tag(world: &World, id: &Uuid, name: &str) -> bool {
         || (get().relation_names && (r.linden || r.friend || r.blocked))
 }
 
-/// Explicit individual mark, then the configured group color.
-pub fn avatar_override(world: &World, id: &Uuid) -> Option<Rgba> {
-    world
-        .rlva_shown_mark(id)
-        .map(|[r, g, b]| [r, g, b, 255])
-        .or_else(|| world.group_colors.color(world, id))
+/// Override the normal nameplate treatment when an individual mark or
+/// faction wins the configured color priority.
+pub fn avatar_override(world: &World, id: &Uuid, name: &str) -> Option<Rgba> {
+    let r = relation(world, id, is_linden_avatar(world, id, name), false);
+    identity_override(
+        world,
+        id,
+        (get().relation_names && r.specific()) || world.rlva_contact_appearance(id).nameplate_name.is_some(),
+    )
 }
 
 /// Same name color convention as the modern nameplate, for combat feedback.
 pub fn combat_name(world: &World, id: &Uuid, name: &str, p: &crate::theme::Palette) -> Color32 {
-    if let Some(color) = avatar_override(world, id) {
+    if let Some(color) = avatar_override(world, id, name) {
         return text(color);
     }
     if let Some(color) = world.rlva_contact_appearance(id).nameplate_name {
@@ -352,6 +414,28 @@ pub fn combat_name(world: &World, id: &Uuid, name: &str, p: &crate::theme::Palet
     }
     let r = relation(world, id, is_linden_avatar(world, id, name), false);
     super::nameplate::Role::of(r.own, r.blocked, r.linden, r.friend).name_color(p, &get())
+}
+
+/// A world-space targeting hue. As with map/plate colors a general resident
+/// with no assigned identity uses the caller's configured default.
+pub fn targeting_color(world: &World, id: &Uuid) -> Option<Color32> {
+    let r = relation(world, id, is_linden_avatar(world, id, ""), false);
+    let contact = world.rlva_contact_appearance(id).nameplate_name;
+    if let Some(color) = identity_override(world, id, r.specific() || contact.is_some()) {
+        return Some(c(color));
+    }
+    if let Some(color) = contact {
+        return Some(set_color(color));
+    }
+    let k = get();
+    use super::nameplate::Role;
+    match Role::of(r.own, r.blocked, r.linden, r.friend) {
+        Role::Resident => None,
+        Role::Own => Some(c(k.tag_me)),
+        Role::Friend => Some(c(k.tag_friend)),
+        Role::Linden => Some(c(k.tag_linden)),
+        Role::Blocked => Some(c(k.tag_muted)),
+    }
 }
 
 /// The colour of a resident's mark (`world::avatar_marks`) as the maps draw
@@ -383,12 +467,12 @@ pub fn tag_color(world: &World, id: &Uuid, name: &str, custom_display_name: bool
     if let Some([r, g, b]) = world.avatar_marks.get(id) {
         return text([r, g, b, 255]);
     }
-    if let Some(color) = world.group_colors.color(world, id) {
-        return text(color);
-    }
     let k = get();
     let r = relation(world, id, is_linden(name), false);
     let by_relation = k.relation_names;
+    if let Some(color) = prioritized_faction(world, id, by_relation && r.specific()) {
+        return text(color);
+    }
     let v = if by_relation && r.own {
         k.tag_me
     } else if by_relation && r.linden {
@@ -421,14 +505,15 @@ pub fn map_color_by<S: AsRef<str>>(world: &World, id: &Uuid, name: impl FnOnce()
     if let Some(color) = mark_color(world, id) {
         return color;
     }
-    if let Some(color) = world.group_colors.color(world, id) {
+    let contact = world.rlva_contact_appearance(id).minimap;
+    let r = relation(world, id, is_linden_avatar_by(world, id, name), false);
+    if let Some(color) = prioritized_faction(world, id, r.specific() || contact.is_some()) {
         return c(color);
     }
-    if let Some(color) = world.rlva_contact_appearance(id).minimap {
+    if let Some(color) = contact {
         return set_color(color);
     }
     let k = get();
-    let r = relation(world, id, is_linden_avatar_by(world, id, name), false);
     let v = if r.own {
         k.map_me
     } else if r.linden {

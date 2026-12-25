@@ -87,6 +87,14 @@ fn opaque_at(uv: vec2<f32>) -> f32 {
     return vec4(select(0.0,1.0,u.studio.w==1.0), select(0.0,1.0,u.studio.w==2.0), 0.0, 1.0);
 }
 
+struct CoverMask { @location(0) id: u32, @builtin(frag_depth) depth: f32 }
+@fragment fn fs_cover_mask(v: Vertex) -> CoverMask {
+    if opaque_at(v.uv) < 0.0 { discard; }
+    // The live cover compositor consumes reverse-Z depth. The asset stage
+    // normally renders with standard depth, so convert only in these masks.
+    return CoverMask(u32(u.studio.w), 1.0-v.clip.z);
+}
+
 // ---- the studio: it turns with the camera, so that what is looked at is lit
 // the same from every side.
 
@@ -200,7 +208,15 @@ struct Floor { @builtin(position) clip: vec4<f32>, @location(0) position: vec3<f
 @fragment fn fs_floor(v: Floor) -> @location(0) vec4<f32> {
     if u.floor.z < 0.5 { discard; }
     let fade = 1.0 - smoothstep(0.25, 0.75, length(v.at));
-    return vec4(0.0, 0.0, 0.0, (1.0 - lit(v.position))*0.38*fade);
+    let shadow = (1.0 - lit(v.position))*0.38*fade;
+    if u.floor.w > 0.0 {
+        let coord = (v.position.xy + vec2(u.floor.w - 1.0, 0.0))*2.5;
+        let width = max(fwidth(coord), vec2(0.001));
+        let edge = abs(fract(coord + 0.5) - 0.5)/width;
+        let line = 1.0 - smoothstep(0.3, 1.3, min(edge.x, edge.y));
+        return vec4(0.35, 0.42, 0.45, max(shadow, 0.25*line*fade));
+    }
+    return vec4(0.0, 0.0, 0.0, shadow);
 }
 // Where each map is read, and how that changes from a pixel to the next: taken
 // before anything leaves, for what reads its maps after.

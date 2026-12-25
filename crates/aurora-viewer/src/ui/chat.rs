@@ -70,7 +70,7 @@ mod channel;
 mod close_all;
 mod completion;
 mod compose;
-mod console;
+pub(crate) mod console;
 mod conv_menu;
 pub mod conversation_options;
 pub(crate) mod docking;
@@ -1846,7 +1846,10 @@ fn line_job(
     let compact = matches!(look, JobLook::Compact);
     // a line that holds a keyword takes its colour, name included unless
     // its contact set colours names (`contact_sender_color` below)
-    let col = if body_only {
+    let assigned_message = super::colors::console_identity_color(line, world, false);
+    let col = if let Some(color) = assigned_message {
+        super::colors::keyword_color(line).unwrap_or(color)
+    } else if body_only {
         message_color(line, p, world)
     } else {
         super::colors::keyword_or_contact_color(line, world).unwrap_or_else(|| {
@@ -1888,7 +1891,9 @@ fn line_job(
             ..Default::default()
         },
     };
-    if let Some(color) = super::colors::contact_sender_color(line, world) {
+    if let Some(color) =
+        super::colors::console_identity_color(line, world, true).or_else(|| super::colors::contact_sender_color(line, world))
+    {
         name_fmt.color = color;
     }
     let text_fmt = message_emphasis(line.kind, emote || ((pill.is_some() || body_only) && line.kind.is_notice())).format(ctx, size, col);

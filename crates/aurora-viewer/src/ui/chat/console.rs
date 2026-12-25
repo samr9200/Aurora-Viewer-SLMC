@@ -130,9 +130,55 @@ pub(super) fn rows(ctx: &egui::Context, line: &ChatLine, job: BubbleJob) -> usiz
 
 /// The colour of a head's name: the senders' colour of Preferences ›
 /// Emitter (Avatars, ours included, or Objects), as in the Conversations
-/// thread (`thread::name_color`), unless a contact set colours it.
+/// thread (`thread::name_color`), with the console's resolved identity color.
 fn name_color(line: &ChatLine, world: &World) -> Color32 {
-    crate::ui::colors::contact_sender_color(line, world).unwrap_or_else(|| crate::ui::colors::sender_color(line))
+    crate::ui::colors::console_identity_color(line, world, true)
+        .or_else(|| crate::ui::colors::contact_sender_color(line, world))
+        .unwrap_or_else(|| crate::ui::colors::sender_color(line))
+}
+
+/// The same surface, profile disc and chat fonts as the floating cards.
+pub(crate) fn identity_preview(ui: &mut egui::Ui, p: &Palette, name: &str, name_color: Color32, message_color: Color32) {
+    let (tint, blur) = card_surface(p, 1.0);
+    let radius = ui.visuals().window_corner_radius;
+    let glass = p.panel_alpha < 255;
+    let background = ui.painter().add(egui::Shape::Noop);
+    let card = egui::Frame::new()
+        .fill(if glass { Color32::TRANSPARENT } else { tint })
+        .corner_radius(radius)
+        .inner_margin(egui::Margin::symmetric(9, 6))
+        .show(ui, |ui| {
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = 0.0;
+                let (rect, _) = ui.allocate_exact_size(egui::vec2(PICTURE, PICTURE), egui::Sense::hover());
+                crate::ui::widgets::avatar_disc(ui, p, rect, None, name, false);
+                ui.add_space(GAP);
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 1.0;
+                    let font = egui::FontId::new(chat_size(ui.ctx(), 12.5), crate::ui::fonts::semibold(ui.ctx()));
+                    ui.label(egui::RichText::new(name).font(font).color(name_color));
+                    ui.label(
+                        egui::RichText::new(aurora_i18n::tr!("combat-preview-chat-sample"))
+                            .size(chat_size(ui.ctx(), TEXT))
+                            .color(message_color),
+                    );
+                });
+            });
+        });
+    if glass {
+        ui.painter().set(
+            background,
+            aurora_render::glass_panel_faded(card.response.rect, f32::from(radius.nw), tint, blur),
+        );
+    }
+}
+
+fn card_surface(p: &Palette, alpha: f32) -> (Color32, f32) {
+    let (tint, blur) = crate::ui::surface_opacity::relative(crate::ui::surface_opacity::console(), crate::ui::surface_opacity::CONSOLE);
+    (
+        Color32::from_rgba_unmultiplied(p.bar.r(), p.bar.g(), p.bar.b(), (190.0 * tint * alpha).min(255.0) as u8),
+        alpha * blur,
+    )
 }
 
 /// The recent nearby chat in cards (see the module).
@@ -180,14 +226,7 @@ pub(super) fn cards(
         ui.spacing_mut().item_spacing.y = 0.0;
         for group in groups(&recent) {
             let card_alpha = group.iter().map(|l| alpha(seconds, l, now)).fold(0.0_f32, f32::max);
-            let (console_tint, console_blur) =
-                crate::ui::surface_opacity::relative(crate::ui::surface_opacity::console(), crate::ui::surface_opacity::CONSOLE);
-            let tint = Color32::from_rgba_unmultiplied(
-                p.bar.r(),
-                p.bar.g(),
-                p.bar.b(),
-                (190.0 * console_tint * card_alpha).min(255.0) as u8,
-            );
+            let (tint, blur) = card_surface(p, card_alpha);
             let radius = ui.visuals().window_corner_radius;
             let glass = p.panel_alpha < 255;
             let mut slot = None;
@@ -231,10 +270,8 @@ pub(super) fn cards(
                 });
             let rect = super::align_line(ui, right, start, card.response.rect, &mut links[link0..], &mut names[name0..]);
             if glass && let Some(slot) = slot {
-                ui.painter().set(
-                    slot,
-                    aurora_render::glass_panel_faded(rect, f32::from(radius.nw), tint, card_alpha * console_blur),
-                );
+                ui.painter()
+                    .set(slot, aurora_render::glass_panel_faded(rect, f32::from(radius.nw), tint, blur));
             }
             ui.add_space(4.0);
         }

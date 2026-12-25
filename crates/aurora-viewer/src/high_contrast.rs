@@ -80,6 +80,10 @@ pub fn palette() -> Palette {
         on_accent: hex("#000000"),
         panel_alpha: 255,
         high_contrast: true,
+        effect_gradient: None,
+        effect_intensity: 100,
+        particle: None,
+        online: None,
     }
 }
 

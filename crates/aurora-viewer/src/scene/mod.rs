@@ -614,6 +614,11 @@ pub struct ObjGpu {
     /// Out of the rain's shelter map (`Scene::moves_for_shelter`): physical
     /// (FLAGS_USE_PHYSICS), moving, or moved a while ago.
     pub physical: bool,
+    /// Local simulator's collision-exempt flag, including the linkset root.
+    pub phantom: bool,
+    /// Known simulator shape type None, independent for each linked part.
+    pub cover_no_collision: bool,
+    pub cover_physics_unknown: bool,
     /// Its own pose at its last sync, and the hold its last move started
     /// (shelter_hold.rs).
     shelter: shelter_hold::ShelterPose,
@@ -771,6 +776,9 @@ impl ObjGpu {
             (self.hidden, object_flags::HIDDEN),
             (self.unseen, object_flags::UNSEEN),
             (self.physical, object_flags::PHYSICAL),
+            (self.phantom, object_flags::PHANTOM),
+            (self.cover_no_collision, object_flags::NO_COLLISION),
+            (self.cover_physics_unknown, object_flags::COVER_PHYSICS_UNKNOWN),
         ] {
             if on {
                 fl |= bit;
@@ -4534,6 +4542,29 @@ impl Scene {
         // entries are not uploaded); the same bounds for the hover search,
         // the same flags for the lists
         for idx in synced {
+            let root = world.objects.linkset_root(idx);
+            let phantom = Self::cover_phantom(world, idx);
+            // The simulator sends the phantom state on the root. A root
+            // flag update must reach its already-resident child records too.
+            if root == idx && self.gpu.get(idx).is_some_and(|g| g.phantom != phantom) {
+                for part in world.objects.subtree(idx) {
+                    if part == idx || world.objects.linkset_root(part) != idx {
+                        continue;
+                    }
+                    if let Some(g) = self.gpu.get_mut(part) {
+                        g.phantom = Self::cover_phantom(world, part);
+                        renderer.cull.objects.set(part, g.cull_object(part, self.anchors.of(part)));
+                    }
+                }
+            }
+            if let Some(g) = self.gpu.get_mut(idx) {
+                g.phantom = phantom;
+                if let Some(object) = world.objects.get(idx) {
+                    let shape = world.cover_physics.shape(object);
+                    g.cover_no_collision = shape == Some(1);
+                    g.cover_physics_unknown = object.volume.is_mesh() && shape.is_none();
+                }
+            }
             if let Some(g) = self.gpu.get(idx) {
                 renderer.cull.objects.set(idx, g.cull_object(idx, self.anchors.of(idx)));
                 self.pick.set(idx, hover::PickEntry::of(g));
@@ -4628,6 +4659,57 @@ impl Scene {
                 log::info!("{line}");
             }
         }
+    }
+
+    fn cover_phantom(world: &World, idx: usize) -> bool {
+        let flagged = |slot| {
+            world
+                .objects
+                .get(slot)
+                .is_some_and(|o| o.update_flags & crate::build::edits::FLAGS_PHANTOM != 0)
+        };
+        flagged(idx) || flagged(world.objects.linkset_root(idx))
+    }
+
+    /// Reuse the CPU picking bounds only on the metadata request interval.
+    /// Prioritize a few camera-visible avatar paths, then nearby blockers.
+    pub fn cover_physics_candidates(&self, world: &World, view: &CullView, range: f32) -> Vec<usize> {
+        let mut targets = Vec::new();
+        for (idx, avatar) in world.objects.avatars() {
+            if avatar.full_id == world.agent_id {
+                continue;
+            }
+            let Some(gpu) = self.gpu.get(idx) else { continue };
+            if !gpu.is_avatar || gpu.hidden || gpu.unseen {
+                continue;
+            }
+            let (center, radius) = gpu.sphere();
+            let delta = center - view.eye;
+            let distance = delta.length();
+            if distance > range || distance < 0.1 || !view.sphere_visible(center, radius) {
+                continue;
+            }
+            let score = 1.0 - view.forward.dot(delta / distance) + 0.001 * distance;
+            targets.push((score, (view.eye, center)));
+        }
+        targets.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+        let paths: Vec<_> = targets.into_iter().take(4).map(|(_, segment)| segment).collect();
+        let mut candidates = Vec::new();
+        self.pick.segment_candidates(&paths, 1.5, &mut candidates);
+        let mut meshes: Vec<_> = candidates
+            .into_iter()
+            .filter_map(|(idx, _)| {
+                let object = world.objects.get(idx)?;
+                if !object.volume.is_mesh() || Self::cover_phantom(world, idx) {
+                    return None;
+                }
+                let gpu = self.gpu.get(idx)?;
+                let distance = (gpu.center.distance(view.eye) - gpu.radius).max(0.0);
+                Some((idx, distance))
+            })
+            .collect();
+        meshes.sort_unstable_by(|a, b| a.1.total_cmp(&b.1));
+        meshes.into_iter().map(|(idx, _)| idx).collect()
     }
 
     /// Textures given a slot after a full table, or rebound to/from local
@@ -6312,7 +6394,12 @@ impl Scene {
                     flags: [flags::SKINNED, palette, system_binds, 0],
                     // the OIT tie-break: the avatar's id and the part, in a
                     // range of its own above the faces of an object
-                    identity: [aurora_render::oit_tie(*o.full_id.as_bytes(), 0x8000 | pi as u32), 0, 0, 0],
+                    identity: [
+                        aurora_render::oit_tie(*o.full_id.as_bytes(), 0x8000 | pi as u32),
+                        idx as u32 + 1,
+                        0,
+                        0,
+                    ],
                     ..Default::default()
                 };
                 if let Some((base, count, moving)) = self.live_morphs.parts.get(pi).copied().flatten() {

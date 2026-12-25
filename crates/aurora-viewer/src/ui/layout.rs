@@ -890,6 +890,21 @@ pub(crate) fn slot(ctx: &egui::Context, id: Id) -> Slot {
 }
 
 impl Slot {
+    /// Auto-sized HUDs grow away from their retained anchor, rather than
+    /// moving the anchored edge as their content arrives or expires.
+    pub(crate) fn content_size(mut self, ctx: &egui::Context, size: Vec2) -> Self {
+        let old = windows(ctx, |w| w.placed.get(&self.id.value()).copied());
+        if let Some(old) = old
+            && old.rect.size() != size
+            && let Some(anchor) = old.anchor
+        {
+            let previous = anchor.point.pos_in_rect(&Rect::from_min_size(Pos2::ZERO, old.rect.size()));
+            let next = anchor.point.pos_in_rect(&Rect::from_min_size(Pos2::ZERO, size));
+            self.pos = Some(self.pos.unwrap_or(old.rect.min) + (previous - next));
+            self.preserve_anchor = true;
+        }
+        self
+    }
     /// An explicit default is applied only after measurement and before the
     /// first recorded placement. Saved layouts and requested moves take priority.
     pub(crate) fn default_anchor(mut self, ctx: &egui::Context, point: Align2, at: Pos2) -> Self {

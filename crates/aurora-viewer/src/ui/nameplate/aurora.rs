@@ -62,7 +62,7 @@ fn smooth(x: f32) -> f32 {
 pub fn border_color(p: &Palette, s: f32, t: f32) -> Color32 {
     let u = 0.5 + 0.5 * (TAU * (2.0 * s - 0.07 * t)).sin();
     let glint = 0.78 + 0.22 * (TAU * (5.0 * s + 0.21 * t)).sin();
-    p.borealis_at(u).to_opaque().gamma_multiply(glint)
+    p.borealis_at(u).to_opaque().gamma_multiply(glint * p.effect_gain())
 }
 
 /// The curtains behind a plate whose rectangle is `rect`, at `alpha`. Two
@@ -95,7 +95,7 @@ pub fn curtains(mesh: &mut Mesh, p: &Palette, rect: Rect, ppp: f32, t: f32, alph
             let band = 0.3 + 0.7 * (0.5 + 0.5 * fold).powf(1.3);
             let rays = 0.6 + 0.4 * (u * 38.0 + 1.9 * ts + 2.5 * (u * 11.0 + 0.6 * ts + phase).sin()).sin();
             let fade = smooth(u / end) * smooth((1.0 - u) / end);
-            let i = (band * rays).powf(0.8) * fade * bright * alpha;
+            let i = (band * rays).powf(0.8) * fade * bright * alpha * p.effect_gain();
             let h = full * high * (0.55 + 0.45 * (0.5 + 0.5 * (u * 4.1 - 0.5 * ts + phase).sin())) * (0.7 + 0.3 * band);
             // the rays lean a little as the curtain sways
             let lean = 0.12 * h * (u * 3.0 + 0.3 * ts + phase).sin();

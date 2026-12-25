@@ -24,6 +24,12 @@ use std::{
     sync::{Arc, Weak},
 };
 
+#[path = "combat_preview_gpu.rs"]
+pub mod combat;
+#[path = "preview_cover.rs"]
+mod cover;
+pub use cover::TrackingPreview;
+
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod, Zeroable, Default)]
 pub struct Vertex {
@@ -147,6 +153,22 @@ pub struct View {
     pub material: Option<Material>,
     /// Lit as in a photo studio that turns with the camera.
     pub studio: Option<Studio>,
+    /// An explicitly positioned camera in the normalized stage's space.
+    /// The orbit camera remains the default for asset previews.
+    pub camera_override: Option<StageCamera>,
+    /// Controlled cover inputs for the live targeting compositor.
+    pub tracking: Option<TrackingPreview>,
+    /// Bounded rendering cost for continuously animated preference cards.
+    pub compact: bool,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub struct StageCamera {
+    pub eye: Vec3,
+    pub target: Vec3,
+    pub fov_y: f32,
+    /// Optional moving floor pattern, in stage units.
+    pub floor_travel: Option<f32>,
 }
 /// A studio: reflections, a key light with shadows, rim lights, a ground that
 /// is lighter behind the model.
@@ -171,6 +193,9 @@ impl Default for View {
             uv: false,
             material: None,
             studio: None,
+            camera_override: None,
+            tracking: None,
+            compact: false,
         }
     }
 }
@@ -185,6 +210,9 @@ impl View {
     }
 
     fn camera(&self, model: &Model, aspect: f32) -> (Vec3, Vec3) {
+        if let Some(camera) = self.camera_override {
+            return (camera.eye, camera.target);
+        }
         let outward = Vec3::new(
             self.yaw.cos() * self.pitch.cos(),
             self.yaw.sin() * self.pitch.cos(),
@@ -206,10 +234,14 @@ impl View {
         let forward = (center - eye).normalize_or(Vec3::NEG_X);
         let right = forward.cross(Vec3::Z).normalize_or(Vec3::Y);
         let up = right.cross(forward);
-        let half = (FOV_Y * 0.5).tan();
+        let half = (self.fov_y() * 0.5).tan();
         let x = (at.x - rect.center().x) / (rect.width() * 0.5).max(1.0) * half * aspect;
         let y = (rect.center().y - at.y) / (rect.height() * 0.5).max(1.0) * half;
         (eye, (forward + right * x + up * y).normalize())
+    }
+
+    fn fov_y(&self) -> f32 {
+        self.camera_override.map_or(FOV_Y, |camera| camera.fov_y.clamp(0.1, 2.5))
     }
 }
 /// Vertical field of view of the previews, in radians.
@@ -453,6 +485,7 @@ struct Pipelines {
     /// Without anti-aliasing, and with it, each made when first used.
     passes: [Option<Passes>; 2],
     extras: Option<Extras>,
+    cover: Option<cover::CoverPipelines>,
     /// The exact order of the see-through faces, for each of `passes`.
     order: [Option<Order>; 2],
     mips: crate::preview_mips::Mips,
@@ -488,6 +521,7 @@ struct Target {
     veil: Option<crate::preview_veil::Copy>,
     shadow: Option<Shadow>,
     outline: Option<Outline>,
+    cover: Option<cover::CoverTarget>,
     /// For its see-through faces, in a studio.
     exact: Option<Exact>,
     /// The memory had no room for it, at this size: not asked again.
@@ -662,6 +696,7 @@ impl Pipelines {
             pipeline_layout,
             passes: [None, None],
             extras: None,
+            cover: None,
             order: [None, None],
             mips: crate::preview_mips::Mips::new(device),
             veil: None,
@@ -1265,6 +1300,7 @@ impl Target {
             veil: None,
             shadow: None,
             outline: None,
+            cover: None,
             exact: None,
             no_exact: false,
         }
@@ -1307,14 +1343,27 @@ impl Target {
             pipeline.prepare_extras(device);
         }
         if view.studio.is_some() && self.shadow.is_none() {
-            let map = shadow_map(device, SHADOW_SIZE);
+            let map = shadow_map(device, if view.compact { 384 } else { SHADOW_SIZE });
             let group = shadow_group(device, &pipeline.shadow_layout, &pipeline.shadow_sampler, &map);
             self.shadow = Some(Shadow { view: map, group });
         }
         if highlight.is_some() && self.outline.as_ref().is_none_or(|o| o.size != self.size) {
             self.outline = Some(Outline::new(device, pipeline, self.size));
         }
+        if view.tracking.is_some() {
+            if pipeline.cover.is_none() {
+                pipeline.cover = Some(cover::CoverPipelines::new(device, pipeline));
+            }
+            if self.cover.is_none() {
+                self.cover = Some(cover::CoverTarget::new(
+                    device,
+                    &pipeline.cover.as_ref().unwrap().composite,
+                    self.size,
+                ));
+            }
+        }
         let blends = view.studio.is_some()
+            && !view.compact
             && !self.no_exact
             && Exact::possible(device)
             && self
@@ -1338,9 +1387,12 @@ impl Target {
         let floor = view.studio.and_then(|s| s.floor);
         let radius = self.model.radius.max(0.001);
         let (eye, center) = view.camera(&self.model, self.size[0] as f32 / self.size[1] as f32);
-        let projection =
-            glam::camera::rh::proj::directx::perspective(FOV_Y, self.size[0] as f32 / self.size[1] as f32, radius * 0.01, radius * 100.0)
-                * glam::camera::rh::view::look_at_mat4(eye, center, Vec3::Z);
+        let projection = glam::camera::rh::proj::directx::perspective(
+            view.fov_y(),
+            self.size[0] as f32 / self.size[1] as f32,
+            radius * 0.01,
+            radius * 100.0,
+        ) * glam::camera::rh::view::look_at_mat4(eye, center, Vec3::Z);
         let mut posed = HashSet::new();
         for part in &self.parts {
             let source = &self.model.parts[part.source];
@@ -1391,19 +1443,33 @@ impl Target {
                     if view.studio.is_some() { 1.0 } else { 0.0 },
                     view.yaw.cos(),
                     view.yaw.sin(),
-                    highlight
-                        .and_then(|h| h.classes.get(part.source))
-                        .map_or(0.0, |class| f32::from(*class)),
+                    view.tracking.map_or_else(
+                        || {
+                            highlight
+                                .and_then(|h| h.classes.get(part.source))
+                                .map_or(0.0, |class| f32::from(*class))
+                        },
+                        |tracking| {
+                            if tracking.obstacle_part == Some(part.source) { 2.0 } else { 1.0 }
+                        },
+                    ),
                 ],
                 floor: [
                     floor.unwrap_or_default(),
-                    radius * 1.6,
+                    radius
+                        * if view.camera_override.and_then(|camera| camera.floor_travel).is_some() {
+                            6.0
+                        } else {
+                            1.6
+                        },
                     if floor.is_some() && eye.z > floor.unwrap_or_default() {
                         1.0
                     } else {
                         0.0
                     },
-                    0.0,
+                    view.camera_override
+                        .and_then(|camera| camera.floor_travel)
+                        .map_or(0.0, |travel| 1.0 + travel.rem_euclid(4.0)),
                 ],
                 ground: view.background,
             };
@@ -1529,6 +1595,21 @@ impl Target {
                     pass.draw_indexed(0..part.count, 0, 0..1);
                 }
             });
+        }
+        if let (Some(settings), Some(target), Some(pipelines)) = (view.tracking, &self.cover, &pipeline.cover) {
+            target.draw(
+                queue,
+                encoder,
+                pipelines,
+                &self.parts,
+                &self.model,
+                &self.color,
+                settings,
+                projection,
+                eye,
+                self.size,
+            );
+            return true;
         }
         let (Some(highlight), Some(outline), Some(extras)) = (highlight, &self.outline, &pipeline.extras) else {
             return true;
@@ -1687,8 +1768,13 @@ impl Cache {
                 primitive.clip_rect = egui::Rect::NOTHING;
                 continue;
             }
+            let scale = if region.view.compact {
+                scale.min(512.0 / rect.width().max(rect.height()).max(1.0))
+            } else {
+                scale
+            };
             let size = target_size(rect.size(), scale);
-            let samples = self.samples.max(1);
+            let samples = if region.view.compact { 1 } else { self.samples.max(1) };
             let pipeline = self.pipeline.get_or_insert_with(|| Pipelines::new(device));
             let changed = self
                 .targets
@@ -1778,6 +1864,66 @@ impl Cache {
 mod tests {
     use super::*;
     use wgpu::util::DeviceExt;
+
+    #[test]
+    fn tracking_preview_renders_with_the_shared_cover_compositor() {
+        let _gpu = crate::test_gpu::lock();
+        let instance = wgpu::Instance::default();
+        let Ok(adapter) = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())) else {
+            eprintln!("no GPU adapter: skipped");
+            return;
+        };
+        let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).expect("GPU device");
+        let mut egui = egui_wgpu::Renderer::new(&device, wgpu::TextureFormat::Rgba8UnormSrgb, Default::default());
+        let quad = |x: f32, width: f32, height: f32| Part {
+            diagnostic: false,
+            guide: None,
+            vertices: vec![
+                Vertex::new([x, -width, -height], [1.0, 0.0, 0.0], [0.0, 0.0]),
+                Vertex::new([x, width, -height], [1.0, 0.0, 0.0], [1.0, 0.0]),
+                Vertex::new([x, width, height], [1.0, 0.0, 0.0], [1.0, 1.0]),
+                Vertex::new([x, -width, height], [1.0, 0.0, 0.0], [0.0, 1.0]),
+            ]
+            .into(),
+            indices: vec![0, 1, 2, 0, 2, 3].into(),
+            textures: [None, None, None, None],
+            material: Material {
+                double_sided: true,
+                ..Default::default()
+            },
+            skin: None,
+        };
+        let model = Arc::new(Model {
+            parts: vec![quad(0.0, 0.3, 0.8), quad(0.6, 0.9, 0.3)],
+            center: Vec3::ZERO,
+            radius: 1.0,
+        });
+        let mut pipeline = Pipelines::new(&device);
+        let mut target = Target::new(&device, &queue, &mut egui, &mut pipeline, model, [128; 2], 1);
+        let mut encoder = device.create_command_encoder(&Default::default());
+        let view = View {
+            yaw: 0.0,
+            pitch: 0.0,
+            distance: 3.0,
+            tracking: Some(TrackingPreview {
+                avatar_bounds: [Vec3::new(0.0, -0.3, -0.8), Vec3::new(0.0, 0.3, 0.8)],
+                obstacle_part: Some(1),
+                obstacle_center: Vec3::new(0.6, 0.0, 0.0),
+                meters_per_unit: 1.0,
+                thickness: 1.0,
+                distance: 10.0,
+                max_depth: 5.0,
+                range: 40.0,
+                intensity: 1.0,
+                avatar_color: [1.0, 0.0, 0.0, 1.0],
+                grid_color: [0.0, 1.0, 0.0, 1.0],
+            }),
+            ..Default::default()
+        };
+        target.draw(&device, &queue, &mut encoder, &mut pipeline, view, None, None, None);
+        queue.submit([encoder.finish()]);
+        device.poll(wgpu::PollType::wait_indefinitely()).expect("GPU work");
+    }
 
     /// With anti-aliasing a slanted edge has in-between pixels; without, none.
     #[test]

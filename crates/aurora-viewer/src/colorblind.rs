@@ -293,7 +293,12 @@ pub fn palette(mut p: Palette, v: Vision) -> Palette {
     };
     match v.deficiency {
         Deficiency::Off => {}
-        Deficiency::Protan | Deficiency::Deutan => recolor(&mut p.success, BLUE),
+        Deficiency::Protan | Deficiency::Deutan => {
+            recolor(&mut p.success, BLUE);
+            if let Some(online) = &mut p.online {
+                recolor(online, BLUE);
+            }
+        }
         Deficiency::Tritan => {
             recolor(&mut p.warn, ORANGE);
             recolor(&mut p.teal, SKY_BLUE);
@@ -319,6 +324,16 @@ pub fn palette(mut p: Palette, v: Vision) -> Palette {
             ];
             for (c, l) in ladder {
                 move_to(c, [lightness_to_luminance(l); 3]);
+            }
+            if let Some(gradient) = &mut p.effect_gradient {
+                for c in &mut gradient.colors {
+                    let grey = [luminance(linear(*c)); 3];
+                    move_to(c, grey);
+                }
+            }
+            for c in [p.particle.as_mut(), p.online.as_mut()].into_iter().flatten() {
+                let grey = [luminance(linear(*c)); 3];
+                move_to(c, grey);
             }
             for c in [
                 &mut p.violet,

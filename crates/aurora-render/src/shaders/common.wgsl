@@ -179,7 +179,8 @@ struct Frame {
     part_joints: array<vec4<u32>, 2>,
     // Eight four-bit part classes per word, summed before interpolation.
     part_classes: array<vec4<u32>, 8>,
-    rez_gradient: array<vec4<f32>, 3>, // rez effect: the brand gradient (linear rgb), edge to trail; [0].w its look
+    rez_gradient: array<vec4<f32>, 3>, // rez effect: [0].w look, [1].w enabled, [2].w intensity
+    rez_ramp: array<vec4<f32>, 8>, // linear RGB, normalized stop position in w
     cascade_vp: array<mat4x4<f32>, 3>,
     lights: array<Light, 64>,
     // which of `lights` a fragment walks (light_tiles.rs, LightSets)

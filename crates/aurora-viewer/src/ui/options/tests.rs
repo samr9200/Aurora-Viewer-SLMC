@@ -3197,8 +3197,8 @@ fn a_folded_row_link_unfolds_and_lights_that_row() {
 
 #[test]
 fn combat_feed_position_and_group_color_rules_are_reachable() {
-    folded_row_link_lights("combat.feed_position", Page::Combat, 0);
-    folded_row_link_lights("group_colors.rules", Page::Avatars, 1);
+    folded_row_link_lights("combat.feed_position", Page::Combat, 1);
+    folded_row_link_lights("group_colors.rules", Page::Combat, 1);
 }
 
 /// A row behind two folded cogs (a cog's row inside another cog) opens

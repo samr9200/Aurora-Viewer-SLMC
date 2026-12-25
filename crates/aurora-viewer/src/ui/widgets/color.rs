@@ -481,6 +481,18 @@ fn eyedropper(ui: &mut egui::Ui, p: &Palette, id: egui::Id) {
 /// is the swatch's, `changed()` when the color changed this frame. The
 /// swatch takes the size of a stock control (`spacing.interact_size`).
 pub fn color_button(ui: &mut egui::Ui, p: &Palette, id_salt: impl egui::AsIdSalt, color: &mut Rgba, alpha: bool) -> egui::Response {
+    color_button_open(ui, p, id_salt, color, alpha, false)
+}
+
+/// Open the same picker from an associated control such as a gradient stop.
+pub(crate) fn color_button_open(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    id_salt: impl egui::AsIdSalt,
+    color: &mut Rgba,
+    alpha: bool,
+    open_requested: bool,
+) -> egui::Response {
     let id = ui.make_persistent_id(id_salt);
     let (rect, _) = ui.allocate_exact_size(ui.spacing().interact_size, Sense::hover());
     let mut resp = ui.interact(rect, id, Sense::click());
@@ -500,6 +512,9 @@ pub fn color_button(ui: &mut egui::Ui, p: &Palette, id_salt: impl egui::AsIdSalt
     if !ui.is_enabled() {
         // a greyed swatch neither opens its picker nor keeps it open
         state = None;
+    } else if open_requested {
+        close(&ctx, id);
+        state = Some(ColorPickState::new(id, *color));
     } else if resp.clicked() || demo_opens(&ctx) {
         state = match state {
             Some(_) => None,
@@ -545,7 +560,7 @@ pub fn color_button(ui: &mut egui::Ui, p: &Palette, id_salt: impl egui::AsIdSalt
     let armed = pipette::owner(&ctx) == Some(id);
     if let Some(shown) = shown {
         let away = shown.response.clicked_elsewhere() && resp.clicked_elsewhere();
-        if shown.inner || (away && !armed && !state.was_armed) {
+        if shown.inner || (away && !open_requested && !armed && !state.was_armed) {
             open = false;
         }
     }

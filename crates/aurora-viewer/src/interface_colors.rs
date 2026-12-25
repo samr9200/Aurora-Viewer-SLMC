@@ -1,15 +1,16 @@
 //! Interface colours (Preferences › Appearance › Skin): the user picks the
-//! accent, the windows' background and the text, and every other colour of
-//! the skin's palette follows from them, so that a theme of one's own (a
-//! pink interface, say) needs no hand-edited `theme.json`. Aurora's own;
+//! primary and secondary accents, surfaces, text, effect ramp, particles
+//! and status colours. The remaining palette entries follow these choices
+//! so a custom theme needs no hand-edited `theme.json`. Aurora's own;
 //! the Legacy Viewer has no such option.
 //!
 //! The other colours keep the relations the skin gives them with their
 //! base, so that the skin's own bases give back every colour exactly
 //! (`tests`):
 //! - the accent family (`violet`: `indigo`, `violet_light`, `violet_pale`,
-//!   `indigo_light`) keeps its lightness step, chroma ratio and hue turn
-//!   from `violet`, in OKLCH;
+//!   `indigo_light`) keeps its lightness step and chroma ratio from the
+//!   primary accent in OKLCH; the chosen hue also supplies the secondary
+//!   accent until independently customized;
 //! - the surfaces (`panel`: `bar`, `field`, `raised`, `navy`) and the text
 //!   (`ink`: `muted`, `muted_dim`) keep their place on the line from their
 //!   base to the other (a button face a little toward the text, a muted
@@ -23,8 +24,8 @@
 //! `on_accent` is the skin's (white) while it reads at least as well on
 //! the new accent as on the skin's own, else the skin's navy.
 //!
-//! The state colours (danger, success, warn, amber, rose) and the links'
-//! teal keep their hue but move in lightness, like the text, to read 4.5:1
+//! Semantic colours keep their skin hue unless independently customized.
+//! They and the secondary accent move in lightness, like text, to read 4.5:1
 //! on a chosen background; so do the configurable colours of the chat
 //! (`on_panel`, read by `ui::colors::text`). The high contrast palette
 //! (`crate::high_contrast`) ignores these choices: its colours are
@@ -37,28 +38,76 @@ use crate::settings::Rgba;
 use crate::theme::Palette;
 use egui::Color32;
 use serde::{Deserialize, Serialize};
-use std::sync::{Mutex, RwLock};
+use std::sync::{LazyLock, Mutex, RwLock};
 
 /// The colours chosen in the preferences; `None` keeps the skin's.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GradientStop {
+    /// Position in thousandths of the gradient.
+    pub position: u16,
+    pub color: Rgba,
+}
+
+pub const MAX_GRADIENT_STOPS: usize = 8;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default = "InterfaceColors::skin_defaults")]
 pub struct InterfaceColors {
     pub accent: Option<Rgba>,
+    pub secondary: Option<Rgba>,
     pub surface: Option<Rgba>,
     pub text: Option<Rgba>,
+    pub gradient: Vec<GradientStop>,
+    pub effect_intensity: u8,
+    pub particle: Option<Rgba>,
+    pub success: Option<Rgba>,
+    pub warn: Option<Rgba>,
+    pub danger: Option<Rgba>,
+    pub online: Option<Rgba>,
+}
+
+impl Default for InterfaceColors {
+    fn default() -> Self {
+        Self {
+            accent: Some([213, 0, 0, 255]),
+            surface: Some([16, 16, 16, 255]),
+            text: Some([242, 0, 0, 255]),
+            gradient: vec![
+                GradientStop { position: 0, color: [93, 0, 0, 255] },
+                GradientStop { position: 500, color: [216, 0, 0, 255] },
+                GradientStop { position: 1000, color: [93, 0, 0, 255] },
+            ],
+            ..Self::skin_defaults()
+        }
+    }
 }
 
 impl InterfaceColors {
+    /// An older saved interface-color object can omit new fields. Those
+    /// fields still follow its own palette, preserving existing choices.
+    pub(crate) fn skin_defaults() -> Self {
+        Self {
+            accent: None,
+            secondary: None,
+            surface: None,
+            text: None,
+            gradient: Vec::new(),
+            effect_intensity: 100,
+            particle: None,
+            success: None,
+            warn: None,
+            danger: None,
+            online: None,
+        }
+    }
+
     pub fn is_default(&self) -> bool {
         *self == Self::default()
     }
 }
 
-static CURRENT: RwLock<InterfaceColors> = RwLock::new(InterfaceColors {
-    accent: None,
-    surface: None,
-    text: None,
-});
+static CURRENT: LazyLock<RwLock<InterfaceColors>> =
+    LazyLock::new(|| RwLock::new(InterfaceColors::default()));
 /// The skin's palette of the last build, for the page's swatches.
 static SKIN: Mutex<Option<Palette>> = Mutex::new(None);
 /// The chosen panel of the last build (`None`: the skin's), and the chat
@@ -77,6 +126,19 @@ pub fn current() -> InterfaceColors {
     CURRENT.read().map(|c| c.clone()).unwrap_or_default()
 }
 
+/// The startup splash reads just its saved appearance, without changing
+/// or repairing the settings file.
+pub(crate) fn saved_for_start() -> InterfaceColors {
+    #[derive(Deserialize, Default)]
+    #[serde(default)]
+    struct Saved {
+        interface_colors: InterfaceColors,
+    }
+    std::fs::read(crate::settings::Settings::path()).ok()
+        .and_then(|bytes| serde_json::from_slice::<Saved>(&bytes).ok())
+        .unwrap_or_default().interface_colors
+}
+
 /// The skin's own colours (before these choices), as last built.
 pub fn skin() -> Option<Palette> {
     SKIN.lock().ok().and_then(|s| *s)
@@ -89,12 +151,18 @@ pub fn demo_override() -> Option<InterfaceColors> {
 }
 
 fn parse(raw: &str) -> InterfaceColors {
-    let mut out = InterfaceColors::default();
+    let mut out = InterfaceColors::skin_defaults();
     for part in raw.split(',') {
         let Some((name, value)) = part.split_once(':') else { continue };
         let c = crate::theme::hex(value).to_array();
         let slot = match name.trim() {
             "accent" => &mut out.accent,
+            "secondary" => &mut out.secondary,
+            "particle" => &mut out.particle,
+            "success" => &mut out.success,
+            "warn" => &mut out.warn,
+            "danger" => &mut out.danger,
+            "online" => &mut out.online,
             "surface" => &mut out.surface,
             "text" => &mut out.text,
             _ => continue,
@@ -199,6 +267,7 @@ pub fn derive(skin: Palette, colors: &InterfaceColors) -> (Palette, Adjusted) {
         }
     }
     let wanted = colors.accent.map(rgb);
+    let custom_accent = wanted.is_some_and(|c| c != skin.violet);
     if wanted.is_some() || surface.is_some() {
         let accent = wanted.unwrap_or(skin.violet);
         p.violet = readable(accent, p.panel, UI);
@@ -210,11 +279,45 @@ pub fn derive(skin: Palette, colors: &InterfaceColors) -> (Palette, Adjusted) {
                 (&mut p.violet_pale, skin.violet_pale),
                 (&mut p.indigo_light, skin.indigo_light),
             ] {
-                *out = Turn::of(skin.violet, of).on(p.violet);
+                let mut relation = Turn::of(skin.violet, of);
+                if custom_accent {
+                    // Keep decorative shades in the chosen hue family.
+                    relation.hue = 0.0;
+                }
+                *out = relation.on(p.violet);
             }
             p.on_accent = on_accent(&skin, p.violet);
         }
     }
+    if let Some(secondary) = colors.secondary.map(rgb) {
+        p.teal = readable(secondary, p.panel, TEXT);
+    } else if custom_accent {
+        let mut relation = Turn::of(skin.violet, skin.teal);
+        relation.hue = 0.0;
+        p.teal = readable(relation.on(p.violet), p.panel, TEXT);
+    }
+    for (slot, chosen) in [
+        (&mut p.success, colors.success),
+        (&mut p.warn, colors.warn),
+        (&mut p.danger, colors.danger),
+    ] {
+        if let Some(chosen) = chosen {
+            *slot = readable(rgb(chosen), p.panel, TEXT);
+        }
+    }
+    if colors.warn.is_some() {
+        p.amber = p.warn;
+    }
+    if colors.danger.is_some() {
+        p.danger_dim = p.danger.lerp_to_gamma(p.panel, 0.35);
+    }
+    p.online = colors.online.map(|c| readable(rgb(c), p.panel, UI));
+    p.effect_intensity = colors.effect_intensity.min(100);
+    p.particle = colors.particle.map(rgb);
+    p.effect_gradient = crate::theme::EffectGradient::from_stops(&colors.gradient)
+        .or_else(|| (custom_accent || colors.secondary.is_some()).then(|| {
+            crate::theme::EffectGradient::from_colors([p.teal, p.indigo_light, p.violet])
+        }));
     (p, adjusted)
 }
 

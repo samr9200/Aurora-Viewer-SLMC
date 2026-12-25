@@ -167,6 +167,14 @@ fn interface_colors(cx: &mut Cx) {
         );
         base_color(
             cx,
+            tr!("ui-options-theme-secondary"),
+            tr!("ui-options-theme-secondary-help"),
+            &field!(interface_colors.secondary),
+            shown.secondary,
+            p.teal,
+        );
+        base_color(
+            cx,
             tr!("ui-options-surface-color"),
             tr!("ui-options-surface-color-help"),
             &field!(interface_colors.surface),
@@ -208,6 +216,175 @@ fn interface_colors(cx: &mut Cx) {
             }
         }
     });
+    cx.group(tr!("ui-options-theme-effects"), |cx| {
+        cx.greyed(crate::high_contrast::current());
+        cx.wide().section_body().row(
+            tr!("ui-options-theme-gradient"), "",
+            &field!(interface_colors.gradient),
+            |ui, s| gradient_editor(ui, &p, s),
+        );
+        cx.slider(
+            tr!("ui-options-theme-effect-intensity"), "",
+            &field!(interface_colors.effect_intensity), 0..=100, "%",
+        );
+        base_color(cx, tr!("ui-options-theme-particles"), "", &field!(interface_colors.particle), shown.particle, p.effect_at(0.0));
+        cx.wide().section_body().row(tr!("ui-options-theme-preview"), "", &Nothing, |ui, _| {
+            let palette = p;
+            let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 180.0), egui::Sense::hover());
+            if ui.is_rect_visible(rect) {
+                let painter = ui.painter().with_clip_rect(rect);
+                let time = ui.input(|i| i.time) as f32;
+                crate::ui::aurora_bg::paint(&painter, &palette, rect, time, 1.0, 0.0);
+                let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+                child.set_clip_rect(rect.intersect(ui.clip_rect()));
+                crate::ui::nameplate::paint_preview_identity(
+                    &child, &palette, std::sync::Arc::new(Default::default()),
+                    tr!("contact-visual-sample-name"), Some(tr!("ui-options-theme-preview")),
+                    crate::ui::nameplate::Role::Resident, false, false,
+                    rect.center() + egui::vec2(0.0, 20.0),
+                );
+                let box_rect = egui::Rect::from_center_size(rect.center_bottom() - egui::vec2(0.0, 25.0), egui::vec2(96.0, 24.0));
+                painter.rect_filled(box_rect, ui.visuals().widgets.inactive.corner_radius, palette.violet);
+                painter.text(box_rect.center(), egui::Align2::CENTER_CENTER, tr!("ui-options-theme-preview"), egui::FontId::proportional(12.0), palette.on_accent);
+                ui.ctx().request_repaint_after(std::time::Duration::from_millis(50));
+            }
+            false
+        });
+        cx.greyed(false);
+    });
+    cx.group(tr!("ui-options-theme-status"), |cx| {
+        cx.greyed(crate::high_contrast::current());
+        base_color(cx, tr!("ui-options-theme-success"), "", &field!(interface_colors.success), shown.success, skin.success);
+        base_color(cx, tr!("ui-options-theme-warning"), "", &field!(interface_colors.warn), shown.warn, skin.warn);
+        base_color(cx, tr!("ui-options-theme-danger"), "", &field!(interface_colors.danger), shown.danger, skin.danger);
+        base_color(cx, tr!("ui-options-theme-online"), "", &field!(interface_colors.online), shown.online, p.success);
+        cx.greyed(false);
+    });
+}
+
+fn gradient_editor(ui: &mut egui::Ui, p: &crate::theme::Palette, s: &mut crate::settings::Settings) -> bool {
+    use aurora_i18n::tr;
+    use crate::interface_colors::{GradientStop, MAX_GRADIENT_STOPS};
+    use crate::theme::EffectGradient;
+    use egui::{Color32, Pos2, Rect, Sense, Stroke, Vec2};
+
+    let before = s.interface_colors.gradient.clone();
+    let mut following = before.is_empty();
+    // An automatic ramp is a live view of the palette. Editing a color or
+    // position first copies those existing stops, without adding a stop.
+    let follow_ramp = if following {
+        p.effect_ramp()
+    } else {
+        let mut colors = s.interface_colors.clone();
+        colors.gradient.clear();
+        crate::interface_colors::derive(crate::interface_colors::skin().unwrap_or(*p), &colors).0.effect_ramp()
+    };
+    let inherited = || {
+        (0..usize::from(follow_ramp.len))
+            .map(|i| GradientStop {
+                position: follow_ramp.positions[i],
+                color: follow_ramp.colors[i].to_array(),
+            })
+            .collect::<Vec<_>>()
+    };
+    let mut stops = if following { inherited() } else { before.clone() };
+    stops.truncate(MAX_GRADIENT_STOPS);
+    for stop in &mut stops {
+        stop.position = stop.position.min(1000);
+    }
+    let id = ui.make_persistent_id("effect_gradient_stop");
+    let mut selected = ui.ctx().data(|data| data.get_temp::<usize>(id)).unwrap_or(0);
+    ui.vertical(|ui| {
+        ui.horizontal(|ui| {
+            if crate::ui::widgets::flat_button(ui, p, tr!("ui-options-theme-gradient-follow")).clicked() {
+                stops = inherited();
+                following = true;
+            }
+            if crate::ui::widgets::flat_button(ui, p, tr!("ui-options-theme-gradient-solid")).clicked() {
+                stops = vec![GradientStop { position: 0, color: p.violet.to_array() }];
+                following = false;
+                selected = 0;
+            }
+            if crate::ui::widgets::flat_button(ui, p, tr!("ui-options-theme-gradient-aurora")).clicked() {
+                let skin = crate::interface_colors::skin().unwrap_or(*p);
+                stops = [skin.teal, skin.indigo_light, skin.violet].into_iter().enumerate().map(|(i, color)| {
+                    GradientStop { position: i as u16 * 500, color: color.to_array() }
+                }).collect();
+                following = false;
+                selected = 0;
+            }
+        });
+        selected = selected.min(stops.len() - 1);
+        let ramp = EffectGradient::from_stops(&stops).unwrap_or(follow_ramp);
+        let (r, _) = ui.allocate_exact_size(Vec2::new(ui.available_width().max(80.0), 55.0), Sense::hover());
+        let bar = Rect::from_min_max(r.min + Vec2::new(8.0, 3.0), Pos2::new(r.right() - 8.0, r.top() + 30.0));
+        let mut mesh = egui::Mesh::default();
+        for i in 0..=64 {
+            let t = i as f32 / 64.0;
+            let x = bar.left() + bar.width() * t;
+            let c = ramp.at(t);
+            mesh.colored_vertex(Pos2::new(x, bar.top()), c);
+            mesh.colored_vertex(Pos2::new(x, bar.bottom()), c);
+            if i > 0 {
+                let n = i * 2;
+                mesh.add_triangle(n - 2, n, n + 1);
+                mesh.add_triangle(n - 2, n + 1, n - 1);
+            }
+        }
+        ui.painter().add(egui::Shape::mesh(mesh));
+        let position = |x: f32| (((x - bar.left()) / bar.width()) * 1000.0).clamp(0.0, 1000.0).round() as u16;
+        let track = ui.interact(bar, id.with("track"), Sense::click());
+        let mut open_color = false;
+        if track.clicked() && stops.len() < MAX_GRADIENT_STOPS
+            && let Some(pointer) = track.interact_pointer_pos()
+        {
+            let pos = position(pointer.x);
+            stops.push(GradientStop { position: pos, color: ramp.at(f32::from(pos) / 1000.0).to_array() });
+            following = false;
+            selected = stops.len() - 1;
+        }
+        for (i, stop) in stops.iter_mut().enumerate() {
+            let center = Pos2::new(bar.left() + bar.width() * f32::from(stop.position) / 1000.0, bar.bottom() + 12.0);
+            let handle = Rect::from_center_size(center, Vec2::new(13.0, 20.0));
+            let response = ui.interact(handle, id.with(i), Sense::click_and_drag());
+            if response.clicked() || response.dragged() || response.drag_started() {
+                selected = i;
+            }
+            if response.clicked() {
+                open_color = true;
+            }
+            if response.dragged() && let Some(pointer) = response.interact_pointer_pos() {
+                let next = position(pointer.x);
+                if next != stop.position {
+                    stop.position = next;
+                    following = false;
+                }
+            }
+            ui.painter().add(egui::Shape::convex_polygon(
+                vec![Pos2::new(center.x, handle.top() - 4.0), handle.right_top(), handle.right_bottom(), handle.left_bottom(), handle.left_top()],
+                Color32::from_rgb(stop.color[0], stop.color[1], stop.color[2]),
+                Stroke::new(if selected == i { 2.0 } else { 1.0 }, if selected == i { p.ink } else { p.muted }),
+            ));
+        }
+        ui.horizontal(|ui| {
+            let stop = &mut stops[selected];
+            if crate::ui::widgets::color::color_button_open(ui, p, id.with("color"), &mut stop.color, false, open_color).changed() {
+                following = false;
+            }
+            if ui.add(egui::DragValue::new(&mut stop.position).range(0..=1000).custom_formatter(|v, _| format!("{:.1}%", v / 10.0)).custom_parser(|text| text.trim_end_matches('%').parse::<f64>().ok().map(|v| v * 10.0))).changed() {
+                following = false;
+            }
+            if crate::ui::widgets::flat_button(ui, p, tr!("ui-options-theme-gradient-remove")).clicked() {
+                stops.remove(selected);
+                selected = selected.saturating_sub(1);
+                following = stops.is_empty();
+            }
+        });
+        ui.label(egui::RichText::new(tr!("ui-options-theme-gradient-hint")).color(p.muted));
+    });
+    s.interface_colors.gradient = if following { Vec::new() } else { stops };
+    ui.ctx().data_mut(|data| data.insert_temp(id, selected));
+    s.interface_colors.gradient != before
 }
 
 /// One base colour: its swatch shows the colour in use (a demo run's

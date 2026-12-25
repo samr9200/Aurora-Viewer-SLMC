@@ -65,6 +65,8 @@ pub enum CapPurpose {
     SelectionCost,
     /// GetObjectPhysicsData for these objects.
     PhysicsData(Vec<Uuid>),
+    /// Bounded read-only physics classification for the active-targeting HUD.
+    CoverPhysics(Vec<crate::world::cover_physics::Request>),
     /// ObjectMedia GET of an object.
     MediaGet(Uuid),
     /// ObjectMedia UPDATE.

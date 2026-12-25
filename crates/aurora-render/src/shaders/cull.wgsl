@@ -94,6 +94,7 @@ const OBJ_FIRST_PERSON_HIDDEN: u32 = 64u;
 const OBJ_HIDDEN: u32 = 128u;
 // physical (moves on its own): not in the rain's shelter map
 const OBJ_PHYSICAL: u32 = 256u;
+const OBJ_PHANTOM: u32 = 1024u;
 // left out of the photo's picture only (snapshot::isolate::View::Unseen):
 // out of the main view, still casting and in the reflections (#2316)
 const OBJ_UNSEEN: u32 = 512u;

@@ -1270,6 +1270,19 @@ pub(crate) fn strip(r: egui::Rect, stops: &[(f32, Color32)]) -> egui::Shape {
     egui::Shape::mesh(mesh)
 }
 
+/// The same effect ramp as the aurora and rez effect, running from dark
+/// to bright across the edge of a card.
+pub(crate) fn theme_strip(r: egui::Rect, p: &Palette) -> egui::Shape {
+    let ramp = p.effect_ramp();
+    let len = usize::from(ramp.len);
+    let mut stops = [(0.0, p.effect_at(1.0)); crate::interface_colors::MAX_GRADIENT_STOPS + 2];
+    for (i, at) in (0..len).rev().enumerate() {
+        stops[i + 1] = (1.0 - f32::from(ramp.positions[at]) / 1000.0, ramp.colors[at]);
+    }
+    stops[len + 1] = (1.0, p.effect_at(0.0));
+    strip(r, &stops[..len + 2])
+}
+
 /// Card of the login screen: a pane of frosted glass. Under the tint of the
 /// in-world windows it shows the sky behind it out of focus
 /// (`aurora_bg::frosted`) and two lights of the aurora, which also spill
@@ -1324,14 +1337,14 @@ fn glass_card<R>(
             super::aurora_bg::radial_glow_shape(
                 outer.left_top() + Vec2::new(outer.width() * 0.18, outer.height() * 0.12),
                 outer.width() * 0.95,
-                p.violet,
-                0.24 * strength,
+                p.effect_at(1.0),
+                0.24 * strength * p.effect_gain(),
             ),
             super::aurora_bg::radial_glow_shape(
                 outer.right_bottom() - Vec2::new(outer.width() * 0.12, outer.height() * 0.14),
                 outer.width() * 0.8,
-                p.teal,
-                0.13 * strength,
+                p.effect_at(0.0),
+                0.13 * strength * p.effect_gain(),
             ),
         ];
         // The spill fades out on its own: clipped to the card's area (the
@@ -1350,7 +1363,7 @@ fn glass_card<R>(
         );
         let top = |height: f32| egui::Rect::from_min_size(rect.min, Vec2::new(rect.width(), height));
         if accent {
-            shapes.push(strip(top(2.0), &[(0.0, p.violet), (1.0, p.teal)]));
+            shapes.push(theme_strip(top(2.0), p));
         } else {
             let lit = p.ink.gamma_multiply(0.30);
             shapes.push(strip(
@@ -1613,7 +1626,7 @@ pub fn show(
                     let r = ui.add(egui::Image::new(l).fit_to_exact_size(Vec2::splat(logo_size))).rect;
                     // soft light behind the logo (additive)
                     let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Background, egui::Id::unique("halo")));
-                    super::aurora_bg::radial_glow(&painter, r.center(), 150.0, p.violet, 0.42);
+                    super::aurora_bg::radial_glow(&painter, r.center(), 150.0, p.effect_at(1.0), 0.42 * p.effect_gain());
                 }
                 ui.add_space(2.0);
                 ui.label(RichText::new("Aurora Viewer").size(34.0).strong().color(p.ink));

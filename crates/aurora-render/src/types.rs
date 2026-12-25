@@ -2194,6 +2194,26 @@ pub struct MirrorParams {
     pub world_to_box: Mat4,
 }
 
+/// Active targeting data for the current camera and local avatar.
+#[derive(Debug, Clone, Copy)]
+pub struct ActiveTargeting {
+    pub own_avatar: u32,
+    pub max_depth: f32,
+    pub range: f32,
+    pub intensity: f32,
+    pub avatar_color: [f32; 4],
+    pub obstacle_color: [f32; 4],
+    pub match_grid: bool,
+}
+
+/// A configured identity hue for an avatar's scene slot. Unassigned slots
+/// use the active targeting preference's default hue.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ActiveTargetColor {
+    pub slot: u32,
+    pub color: [f32; 4],
+}
+
 /// Camera and environment for one frame.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
@@ -2607,6 +2627,11 @@ pub struct PhotoJob {
 /// Camera and environment for one frame.
 #[derive(Debug, Clone)]
 pub struct FrameParams {
+    /// A visible local avatar preview can present UI frames between world frames.
+    pub preview_world_throttle: bool,
+    /// Local collision-aware target overlay. None avoids all query and drawing work.
+    pub active_targeting: Option<ActiveTargeting>,
+    pub active_targeting_colors: Vec<ActiveTargetColor>,
     /// Session-local scripted vision effects; empty keeps the normal render path.
     pub rlva_spheres: Vec<SphereEffect>,
     pub rlva_resolution_divisor: u32,
@@ -2618,6 +2643,8 @@ pub struct FrameParams {
     /// its trail; the first entry's w is the look (1 grid, 2 scanlines,
     /// 3 wireframe).
     pub rez_gradient: [[f32; 4]; 3],
+    /// Effect stops in linear RGB; w is the normalized position.
+    pub rez_ramp: [[f32; 4]; 8],
     /// Brief coverage highlight, zero once the material can be read unaltered.
     pub selection_pulse: f32,
     /// Logical halo width scaled to display pixels.

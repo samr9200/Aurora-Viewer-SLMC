@@ -219,7 +219,7 @@ fn dot(mesh: &mut Mesh, center: Pos2, outer: f32, rings: &[(f32, f32)], core: Co
 
 /// The colour of the snow under the aurora: white with a touch of its violet.
 pub(super) fn color(p: &Palette) -> Color32 {
-    mix(Color32::WHITE, p.violet_pale, 0.14)
+    p.particle_color(0.25, mix(Color32::WHITE, p.violet_pale, 0.14))
 }
 
 /// The flakes of one depth over the sky `rect`, those that reach `visible`

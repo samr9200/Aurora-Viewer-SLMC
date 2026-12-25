@@ -195,6 +195,8 @@ Actual grid login and teleporting are performed by the human.
 | `AURORA_TEXTURE_BUDGET_MB=256..32768` | Manual texture memory budget for this launch |
 | `AURORA_MAX_TEXTURE_RES=512\|1024\|2048` | Overrides "Maximum texture resolution" (Graphics › Distance and detail) |
 | `AURORA_DEMO_TEXTURE_RES=1` | Boards with 2048 px streamed textures, tinted by the resolution shown |
+| `AURORA_COVER_BENCH=grid\|avatars\|direct\|direct-check\|list\|list-check` | Offline renderer cover experiment: perspective grid, avatar-intersecting grid rays, sparse direct probes, or per-cell lists preserving overlapping avatar probes; indexed raster and resident ray queries when available. See [benchmark](../crates/aurora-render/examples/cover_bench/README.md) |
+| `AURORA_COVER_HUD=1` | Offline demo mouselook cover visualization using full per-avatar probe lists, posed selection masks and the rez surface grid shader. Uses resident RT or conventional raster; can be enabled without benchmark readback. |
 | `AURORA_TEST_NEUTRAL_POSE=1` | Local neutral-pose comparison in the online or demo Hover Height floater |
 | `AURORA_LOG_NAME=<name>` | Name of the log file |
 | `AURORA_EMOJI_FONT=<path>` | Uses another emoji font than the built-in one (PNG bitmaps: CBDT or sbix) |

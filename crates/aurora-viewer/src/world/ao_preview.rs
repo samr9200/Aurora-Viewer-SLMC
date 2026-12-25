@@ -29,13 +29,14 @@
 
 use super::*;
 
-/// Which of our two preview copies.
+/// Which of our independent local preview copies.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CopySlot {
     /// The AO window's.
     Ao,
     /// The import window's animation preview.
     Import,
+    Combat,
 }
 
 impl CopySlot {
@@ -46,6 +47,7 @@ impl CopySlot {
         match self {
             Self::Ao => 0xFFF3_0000,
             Self::Import => 0xFFF4_0000,
+            Self::Combat => 0xFFF5_0000,
         }
     }
 
@@ -53,6 +55,7 @@ impl CopySlot {
         match self {
             Self::Ao => 0x616f_7072_6576_0000_0000_0000_0000_0003,
             Self::Import => 0x616f_7072_6576_0000_0000_0000_0000_0004,
+            Self::Combat => 0x616f_7072_6576_0000_0000_0000_0000_0005,
         }
     }
 
@@ -60,6 +63,7 @@ impl CopySlot {
         match self {
             Self::Ao => "AO preview",
             Self::Import => "import preview",
+            Self::Combat => "combat preview",
         }
     }
 }
@@ -103,6 +107,7 @@ impl World {
         match slot {
             CopySlot::Ao => &self.ao_preview,
             CopySlot::Import => &self.import_preview,
+            CopySlot::Combat => &self.combat_preview,
         }
     }
 
@@ -110,11 +115,15 @@ impl World {
         match slot {
             CopySlot::Ao => &mut self.ao_preview,
             CopySlot::Import => &mut self.import_preview,
+            CopySlot::Combat => &mut self.combat_preview,
         }
     }
 
     fn copies(&self) -> impl Iterator<Item = &AoPreview> {
-        self.ao_preview.iter().chain(self.import_preview.iter())
+        self.ao_preview
+            .iter()
+            .chain(self.import_preview.iter())
+            .chain(self.combat_preview.iter())
     }
 
     /// Whether a preview copy is there (the scene leaves them out of every
@@ -131,6 +140,19 @@ impl World {
     /// The import window's preview copy's avatar id, while there is one.
     pub fn import_preview(&self) -> Option<Uuid> {
         self.import_preview.as_ref().map(|p| p.id)
+    }
+
+    pub fn combat_preview(&self) -> Option<Uuid> {
+        self.combat_preview.as_ref().map(|p| p.id)
+    }
+
+    pub fn update_combat_preview(&mut self, base: Vec<PlayingAnimation>, assets: &[Uuid], now: Instant) -> Option<Uuid> {
+        let assets: Vec<_> = assets.iter().map(|&asset| (asset, 1)).collect();
+        self.update_copy(CopySlot::Combat, base, &assets, None, None, now)
+    }
+
+    pub fn remove_combat_preview(&mut self) {
+        self.remove_copy(CopySlot::Combat);
     }
 
     /// Whether `id` is one of the preview copies (the AO's or the import

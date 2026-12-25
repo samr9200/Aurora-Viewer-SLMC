@@ -956,6 +956,17 @@ impl<'a> Cx<'a> {
         });
     }
 
+    /// Give an expanded sibling panel breathing room, keeping closed rows
+    /// in their usual compact grid. Scoped to callers that group such panels.
+    pub fn subs_spaced(&mut self, off: bool, body: impl FnOnce(&mut Self)) {
+        let expanded =
+            self.mode == Mode::Show && self.pick.is_none() && self.last.as_ref().is_some_and(|(id, _, _)| self.st.open_subs.contains(id));
+        self.subs(off, body);
+        if expanded {
+            self.ui.add_space(6.0);
+        }
+    }
+
     /// `subs` for every cog: one copy, not one per body
     /// (`widgets::dyn_body`).
     fn subs_dyn(&mut self, off: bool, body: &mut dyn FnMut(&mut Self)) {
@@ -1564,6 +1575,9 @@ impl<'a> Cx<'a> {
                 .painter()
                 .set(background, Shape::rect_filled(row, radius, p.raised.gamma_multiply(0.35)));
         }
+        // A preview section can grow during the current pass. Reserve its
+        // measured height immediately so the next row never overlaps it.
+        let height = if section_body { height.max(measured.y + 16.0) } else { height };
         self.placed(height, wide);
         changed || reset
     }

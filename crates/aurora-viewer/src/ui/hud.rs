@@ -439,10 +439,14 @@ fn plate_content(
             alert: !own && tc.max > 0 && (c > tc.max || over_area),
         })
     });
+    let role = Role::of(own, named && blocked, named && super::colors::is_linden(&legacy), friend);
     let mut appearance = world.rlva_contact_appearance(&id).clone();
-    if let Some([r, g, b, a]) = super::colors::avatar_override(world, &id) {
-        std::sync::Arc::make_mut(&mut appearance).nameplate_name =
-            Some(egui::Rgba::from(egui::Color32::from_rgba_unmultiplied(r, g, b, a)).to_array());
+    let identity = super::colors::avatar_override(world, &id, &legacy).or_else(|| {
+        (named && appearance.nameplate_name.is_none())
+            .then(|| role.relation_color(&super::colors::get())).flatten()
+    });
+    if let Some(color) = identity {
+        super::nameplate::tint_identity(std::sync::Arc::make_mut(&mut appearance), color);
     }
     Content {
         appearance,
@@ -450,7 +454,7 @@ fn plate_content(
         username,
         title: o.group_title().filter(|_| named && world.group_titles.shows(own)),
         detail,
-        role: Role::of(own, named && blocked, named && super::colors::is_linden(&legacy), friend),
+        role,
         presence,
         in_voice,
         // FSShowTypingStateInNameTag. Our own plate too, from our typing

@@ -30,11 +30,18 @@ const TINT_GLASS: (f32, f32) = (0.52, 0.42);
 /// The same without the blur behind: denser, so the text stays readable
 /// over a busy scene.
 const TINT_PLAIN: (f32, f32) = (0.74, 0.62);
+/// A chosen identity or theme hue remains legible over differently
+/// colored world geometry, while retaining the glass's transparency.
+const TINT_COLORED: (f32, f32) = (0.82, 0.70);
 /// Opacity of the light border, and of the far pill's.
 const BORDER: (f32, f32) = (0.14, 0.10);
 /// The light border of a plate, shared with the contact-set markers.
 pub(crate) fn plain_border(p: &Palette) -> Color32 {
-    p.ink.gamma_multiply(BORDER.0)
+    border_ink(p).gamma_multiply(BORDER.0)
+}
+
+fn border_ink(p: &Palette) -> Color32 {
+    p.effect_gradient.map_or(p.ink, |ramp| ramp.at(1.0))
 }
 
 /// Under the pointer (#473): how far the surface goes toward the ink, and
@@ -95,6 +102,9 @@ impl<'a> Env<'a> {
                     p.navy, p.bar, p.ink, p.success, p.amber, p.danger, p.raised, p.field, p.violet, p.teal,
                 ]
                 .hash(&mut hasher);
+                p.online.hash(&mut hasher);
+                p.effect_gradient.hash(&mut hasher);
+                p.effect_intensity.hash(&mut hasher);
                 hasher.finish()
             },
         }
@@ -284,7 +294,10 @@ pub(super) fn face(env: &Env<'_>, level: Level, c: &Content, t: f32) -> Face {
                 let room = m.max_text - tail.size().x;
                 (line(env, user, small(p.muted), room), Some(tail))
             }
-            SubLine::Title(title) => (line(env, title, small(p.teal), m.max_text), None),
+            SubLine::Title(title) => {
+                let title_color = c.appearance.nameplate_name.map(crate::ui::colors::set_color).unwrap_or(p.teal);
+                (line(env, title, small(readable(title_color)), m.max_text), None)
+            }
             SubLine::Detail(d) => (line(env, &d.full, small(detail_color(d)), m.max_text), None),
         })
     });
@@ -360,7 +373,12 @@ fn plate_tint(env: &Env<'_>, color: Color32, toward: f32) -> Color32 {
 }
 
 fn base_tint(p: &Palette) -> Color32 {
-    p.navy.lerp_to_gamma(p.bar, 0.5)
+    let base = p.navy.lerp_to_gamma(p.bar, 0.5);
+    if p.effect_gradient.is_some() {
+        base.lerp_to_gamma(p.effect_at(1.0), 0.12)
+    } else {
+        base
+    }
 }
 
 fn tint_on(p: &Palette, color: Color32, toward: f32) -> Color32 {
@@ -504,10 +522,12 @@ fn background(env: &Env<'_>, rect: Rect, st: &State, alpha: f32, far: f32, c: &C
             spread: 0.0,
             color: p.navy.gamma_multiply(0.35),
         };
-        let opacity = (lerp((lerp(TINT_PLAIN, far), lerp(TINT_GLASS, far)), st.glass) * key.opacity).min(1.0);
+        let tinted = c.appearance.background.is_some() || p.effect_gradient.is_some();
+        let glass_tint = if tinted { TINT_COLORED } else { TINT_GLASS };
+        let opacity = (lerp((lerp(TINT_PLAIN, far), lerp(glass_tint, far)), st.glass) * key.opacity).min(1.0);
         let plain = key
             .border
-            .unwrap_or_else(|| p.ink.gamma_multiply(lerp(BORDER, far) + HOVER_BORDER * key.hover));
+            .unwrap_or_else(|| border_ink(p).gamma_multiply(lerp(BORDER, far) + HOVER_BORDER * key.hover));
         let voice = key.halo.map(|halo| voice_light(p, halo, plain, key.size.y));
         let mut plate = Mesh::default();
         let at_origin = Rect::from_min_size(Pos2::ZERO, rect.size());
@@ -679,10 +699,12 @@ fn marks(env: &Env<'_>, key: &MarksKey) -> Mesh {
         mesh.add_colored_rect(track, p.field);
         let end = track.left() + track.width() * progress.clamp(0.02, 1.0);
         let first = mesh.vertices.len() as u32;
-        mesh.colored_vertex(track.left_top(), p.violet);
-        mesh.colored_vertex(Pos2::new(end, track.top()), p.teal);
-        mesh.colored_vertex(Pos2::new(end, track.bottom()), p.teal);
-        mesh.colored_vertex(track.left_bottom(), p.violet);
+        let start = p.effect_at(1.0);
+        let finish = p.effect_at(0.0);
+        mesh.colored_vertex(track.left_top(), start);
+        mesh.colored_vertex(Pos2::new(end, track.top()), finish);
+        mesh.colored_vertex(Pos2::new(end, track.bottom()), finish);
+        mesh.colored_vertex(track.left_bottom(), start);
         mesh.add_triangle(first, first + 1, first + 2);
         mesh.add_triangle(first, first + 2, first + 3);
     }

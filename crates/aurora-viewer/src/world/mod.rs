@@ -147,6 +147,7 @@ pub mod body;
 pub mod bubble_chat;
 pub mod calling_cards;
 pub mod combat;
+pub mod cover_physics;
 pub mod group_colors;
 pub mod object_motion_trace;
 pub mod shape_tween;
@@ -705,6 +706,7 @@ pub struct World {
     pub main_region: Option<RegionHandle>,
     pub combat: combat::State,
     pub group_colors: group_colors::State,
+    pub cover_physics: cover_physics::State,
     pub objects: ObjectStore,
     pub(crate) scripted_camera: crate::camera::follow::Sources,
     /// When the clocks of the regions were last advanced (`advance_motion`).
@@ -940,6 +942,7 @@ pub struct World {
     /// The import window's animation preview copy of our avatar
     /// (ao_preview.rs, `CopySlot::Import`).
     import_preview: Option<ao_preview::AoPreview>,
+    combat_preview: Option<ao_preview::AoPreview>,
     /// LiveMesh's Fit lab: mannequins dressed as our avatar (mannequins.rs).
     fit_lab: mannequins::FitLab,
     /// Interface sounds to play (drained by the app).
@@ -1364,6 +1367,7 @@ impl World {
             objects: ObjectStore::default(),
             combat: Default::default(),
             group_colors: Default::default(),
+            cover_physics: Default::default(),
             scripted_camera: Default::default(),
             motion_tick: Instant::now(),
             gltf_overrides: HashMap::new(),
@@ -1464,6 +1468,7 @@ impl World {
             mirror: None,
             ao_preview: None,
             import_preview: None,
+            combat_preview: None,
             fit_lab: Default::default(),
             social: social::Social::default(),
             contact_sets: Default::default(),

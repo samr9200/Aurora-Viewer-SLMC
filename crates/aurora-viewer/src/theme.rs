@@ -132,6 +132,10 @@ pub struct Palette {
     /// dividers then get a light border (`muted_dim`), which the usual look
     /// leaves out.
     pub high_contrast: bool,
+    pub effect_gradient: Option<EffectGradient>,
+    pub effect_intensity: u8,
+    pub particle: Option<Color32>,
+    pub online: Option<Color32>,
 }
 
 /// The skin's violets and navy where they carry a meaning: a region's
@@ -149,23 +153,108 @@ pub struct Marks {
     pub navy: Color32,
 }
 
+/// A bounded, copyable resolved effect gradient. Positions are nondecreasing;
+/// the first and last colors extend to the ends of the ramp.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct EffectGradient {
+    pub colors: [Color32; crate::interface_colors::MAX_GRADIENT_STOPS],
+    pub positions: [u16; crate::interface_colors::MAX_GRADIENT_STOPS],
+    pub len: u8,
+}
+
+impl EffectGradient {
+    pub fn from_stops(stops: &[crate::interface_colors::GradientStop]) -> Option<Self> {
+        use crate::interface_colors::MAX_GRADIENT_STOPS;
+        if stops.is_empty() {
+            return None;
+        }
+        let len = stops.len().min(MAX_GRADIENT_STOPS);
+        let mut ordered = [stops[0]; MAX_GRADIENT_STOPS];
+        ordered[..len].copy_from_slice(&stops[..len]);
+        ordered[..len].sort_by_key(|stop| stop.position);
+        let color = |stop: crate::interface_colors::GradientStop| Color32::from_rgb(stop.color[0], stop.color[1], stop.color[2]);
+        let last = ordered[len - 1];
+        let mut result = Self {
+            colors: [color(last); MAX_GRADIENT_STOPS],
+            positions: [1000; MAX_GRADIENT_STOPS],
+            len: len as u8,
+        };
+        for (i, stop) in ordered.into_iter().take(len).enumerate() {
+            result.colors[i] = color(stop);
+            result.positions[i] = stop.position.min(1000);
+        }
+        Some(result)
+    }
+
+    pub fn from_colors(colors: [Color32; 3]) -> Self {
+        use crate::interface_colors::MAX_GRADIENT_STOPS;
+        let mut result = Self {
+            colors: [colors[2]; MAX_GRADIENT_STOPS],
+            positions: [1000; MAX_GRADIENT_STOPS],
+            len: 3,
+        };
+        result.colors[..3].copy_from_slice(&colors);
+        result.positions[..3].copy_from_slice(&[0, 500, 1000]);
+        result
+    }
+
+    pub fn at(&self, t: f32) -> Color32 {
+        let x = t.clamp(0.0, 1.0) * 1000.0;
+        for i in 1..usize::from(self.len) {
+            if x < f32::from(self.positions[i]) {
+                let lo = f32::from(self.positions[i - 1]);
+                let span = f32::from(self.positions[i]) - lo;
+                let amount = ((x - lo) / span.max(1.0)).clamp(0.0, 1.0);
+                return egui::Color32::from(
+                    egui::Rgba::from(self.colors[i - 1]) * (1.0 - amount)
+                        + egui::Rgba::from(self.colors[i]) * amount,
+                );
+            }
+        }
+        self.colors[usize::from(self.len) - 1]
+    }
+}
+
 impl Palette {
+    pub fn effect_ramp(&self) -> EffectGradient {
+        self.effect_gradient.unwrap_or_else(|| EffectGradient::from_colors([self.teal, self.indigo_light, self.violet]))
+    }
+
+    pub fn effect_at(&self, t: f32) -> Color32 {
+        self.effect_ramp().at(t)
+    }
+
+    pub fn effect_gain(&self) -> f32 {
+        f32::from(self.effect_intensity) / 100.0
+    }
+
+    pub fn particle_color(&self, t: f32, neutral: Color32) -> Color32 {
+        self.particle.or_else(|| self.effect_gradient.map(|gradient| gradient.at(t))).unwrap_or(neutral)
+    }
+
     /// The brand gradient in the world (docs/BRANDING.md: gradients are for
     /// brand elements), from its bright end to its deep one: teal, light
     /// indigo, violet, the colors of the aurora of the login screen. The
     /// rez effect runs along it (scene/rez.rs).
     pub fn aurora_gradient(&self) -> [Color32; 3] {
-        [self.teal, self.indigo_light, self.violet]
+        [self.effect_at(0.0), self.effect_at(0.5), self.effect_at(1.0)]
     }
 
     /// A northern light, from the green of its foot to the violet of its
     /// top: the Aurora team's marks (`world::staff`) run along it.
     pub fn borealis(&self) -> [Color32; 4] {
-        [self.success, self.teal, self.indigo_light, self.violet]
+        if let Some(gradient) = self.effect_gradient {
+            [gradient.at(0.0), gradient.at(1.0 / 3.0), gradient.at(2.0 / 3.0), gradient.at(1.0)]
+        } else {
+            [self.success, self.teal, self.indigo_light, self.violet]
+        }
     }
 
     /// The color `t` along `borealis` (0 the green foot, 1 the violet top).
     pub fn borealis_at(&self, t: f32) -> Color32 {
+        if let Some(gradient) = self.effect_gradient {
+            return gradient.at(t);
+        }
         let stops = self.borealis();
         let x = t.clamp(0.0, 1.0) * (stops.len() - 1) as f32;
         let i = (x as usize).min(stops.len() - 2);
@@ -231,6 +320,10 @@ impl Theme {
             on_accent: hex(&self.on_accent),
             panel_alpha: self.panel_alpha,
             high_contrast: false,
+            effect_gradient: None,
+            effect_intensity: 100,
+            particle: None,
+            online: None,
         }
     }
 

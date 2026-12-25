@@ -783,7 +783,7 @@ impl Camera {
     }
 
     pub fn needs_animated_eyes(&self, agent: &AgentState, s: &CameraSettings) -> bool {
-        self.mouselook() && (agent.is_sitting() || s.mouselook_follow_eyes)
+        self.mouselook() && (agent.is_sitting() || s.mouselook_follow_eyes || (s.combat_shoulder && self.vr_mode.is_none()))
     }
 
     /// Body-part tracking needs the current skeleton pose before computing
@@ -2749,15 +2749,23 @@ impl Camera {
             && !world.agent.is_sitting()
             && !self.rlva.preset_locked
         {
-            self.apply_shoulder_view(world, s);
+            self.apply_shoulder_view(world, s, f);
         }
     }
 
-    fn apply_shoulder_view(&mut self, world: &World, s: &CameraSettings) {
+    fn apply_shoulder_view(&mut self, world: &World, s: &CameraSettings, f: &FrameInput) {
         let eye = self.position;
         let forward = self.forward();
         let right = forward.cross(Vec3::Z).normalize_or(-Vec3::Y);
         let mut offset = right * s.shoulder_side - forward * s.shoulder_back + Vec3::Z * s.shoulder_height;
+        // Follow the crouching/walking pose vertically without inheriting head
+        // sway or changing the canonical scripted mouselook eye and aim.
+        if !s.mouselook_follow_eyes
+            && let Some(eyes) = f.eye_midpoint.filter(|p| p.is_finite())
+        {
+            let posed_eye = self.avatar.render_root + self.avatar.render_rotation * eyes;
+            offset.z += posed_eye.z - eye.z;
+        }
         if !s.disable_constraints && self.collide_plane != Vec4::ZERO {
             let normal = self.collide_plane.truncate();
             let before = normal.dot(eye) - self.collide_plane.w;

@@ -261,12 +261,20 @@ impl BuildTool {
                         }
                         received += 1;
                     }
+                    if let Some(idx) = world.objects.index_of_uuid(id) {
+                        world.remember_cover_physics(idx, d["PhysicsShapeType"].as_i32() as u8);
+                    }
                 }
                 if received == ids.len()
                     && let Some(job) = self.replacement.job.as_mut()
                     && job.physics_request == Some(tag)
                 {
                     job.physics_request = None;
+                }
+            }
+            CapPurpose::CoverPhysics(instances) => {
+                if let Ok(reply) = result {
+                    world.cover_physics_reply(&instances, &reply);
                 }
             }
             CapPurpose::CreateTaskItem(object) => self.on_task_item_created(object, result),

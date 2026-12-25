@@ -19,6 +19,7 @@ use crate::settings::Rgba;
 #[serde(default)]
 pub struct Settings {
     pub enabled: bool,
+    pub relation_priority: bool,
     pub rules: Vec<Rule>,
 }
 
@@ -64,6 +65,13 @@ const ACTIVE_REFRESH: Duration = Duration::from_secs(15);
 const ACTIVE_EXPIRES: Duration = Duration::from_secs(45);
 
 impl State {
+    pub fn configured(&self) -> &Settings {
+        &self.settings
+    }
+    pub fn relation_priority(&self) -> bool {
+        self.settings.relation_priority
+    }
+
     pub fn scan_due(&mut self, now: std::time::Instant) -> bool {
         if self.next_request.is_some_and(|next| now < next) {
             return false;
@@ -326,6 +334,7 @@ mod tests {
         let color = [12, 40, 180, 255];
         world.group_colors.follow(&Settings {
             enabled: true,
+            relation_priority: false,
             rules: vec![Rule {
                 id: Uuid::from_u128(30),
                 name: "New Rome".into(),
@@ -374,6 +383,7 @@ mod tests {
         let color = [12, 40, 180, 255];
         let mut settings = Settings {
             enabled: true,
+            relation_priority: false,
             rules: vec![Rule {
                 id: Uuid::from_u128(30),
                 name: "Faction".into(),
@@ -395,9 +405,9 @@ mod tests {
             }],
         );
         assert_eq!(world.group_colors.color(&world, &avatar), Some(color));
-        assert_eq!(crate::ui::colors::avatar_override(&world, &avatar), Some(color));
+        assert_eq!(crate::ui::colors::avatar_override(&world, &avatar, ""), Some(color));
         world.avatar_marks.set(&[avatar], [250, 100, 10]);
-        assert_eq!(crate::ui::colors::avatar_override(&world, &avatar), Some([250, 100, 10, 255]));
+        assert_eq!(crate::ui::colors::avatar_override(&world, &avatar, ""), Some([250, 100, 10, 255]));
         settings.enabled = false;
         world.group_colors.follow(&settings);
         assert_eq!(world.group_colors.color(&world, &avatar), None);

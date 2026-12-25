@@ -145,7 +145,7 @@ pub fn of_in(world: &World, _scope: NameScope, id: &Uuid) -> Status {
 /// The color of a status dot: the one place to change what the dots say.
 pub fn color(p: &Palette, status: Status) -> Color32 {
     match status {
-        Status::Online => p.success,
+        Status::Online => p.online.unwrap_or(p.success),
         Status::Away => p.amber,
         Status::Busy => p.danger,
         Status::Offline | Status::Unknown => p.muted_dim,

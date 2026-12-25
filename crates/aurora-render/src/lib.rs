@@ -45,6 +45,7 @@ mod clouds;
 pub mod clouds_noise;
 mod compute_modules;
 mod contact_shadows;
+mod cover_live;
 pub mod curvature;
 mod cutout;
 #[cfg(test)]
@@ -453,12 +454,18 @@ pub const BACKENDS: wgpu::Backends = if cfg!(target_os = "macos") {
 /// static read from many modules is emitted in every codegen unit that
 /// touches it, and the files were in the binary two and three times.
 static COMMON_WGSL: &str = include_str!("shaders/common.wgsl");
+pub(crate) const SURFACE_GRID_WGSL: &str = include_str!("shaders/surface_grid.wgsl");
+static COMMON_WITH_GRID: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| [COMMON_WGSL, SURFACE_GRID_WGSL].join("\n"));
 static SHADOW_PLANE_WGSL: &str = include_str!("shaders/shadow_plane.wgsl");
 static WATER_SPECTRUM_WGSL: &str = include_str!("shaders/water_spectrum.wgsl");
 
 /// common.wgsl alone, from its one copy above.
 #[inline(never)]
 pub(crate) fn common_wgsl() -> &'static str {
+    &COMMON_WITH_GRID
+}
+
+pub(crate) fn common_wgsl_base() -> &'static str {
     COMMON_WGSL
 }
 
@@ -536,7 +543,10 @@ pub(crate) fn water_shader_source(files: &[&str], baked: &'static str) -> std::b
 /// tests of the optional shader paths in (shader_paths.rs): the scene's pipelines take
 /// it through `ShaderPaths::apply` (`renderer::common_shader_for`).
 pub(crate) fn common_shader_text() -> std::borrow::Cow<'static, str> {
-    water_shader_source(&["common.wgsl", "shadow_plane.wgsl", "water_spectrum.wgsl"], crate::common_shader())
+    water_shader_source(
+        &["common.wgsl", "surface_grid.wgsl", "shadow_plane.wgsl", "water_spectrum.wgsl"],
+        crate::common_shader(),
+    )
 }
 
 /// The common shader of the modules that compile every optional path

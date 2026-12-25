@@ -5,6 +5,7 @@
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
+use crate::settings::Rgba;
 use aurora_net::{ChatMessage, ChatSourceType, ChatType, RegionHandle};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -35,6 +36,15 @@ pub struct Settings {
     pub hud_opacity: f32,
     pub hit_duration: f32,
     pub damage_duration: f32,
+    pub active_targeting: bool,
+    pub targeting_mouselook_only: bool,
+    pub targeting_max_depth: f32,
+    pub targeting_range: f32,
+    pub targeting_intensity: f32,
+    pub targeting_avatar_color: Rgba,
+    pub targeting_grid_color: Rgba,
+    pub targeting_follow_identity: bool,
+    pub targeting_match_grid: bool,
 }
 
 impl Default for Settings {
@@ -58,6 +68,15 @@ impl Default for Settings {
             hud_opacity: 1.0,
             hit_duration: 0.28,
             damage_duration: 1.5,
+            active_targeting: false,
+            targeting_mouselook_only: true,
+            targeting_max_depth: 5.0,
+            targeting_range: 40.0,
+            targeting_intensity: 1.0,
+            targeting_avatar_color: [56, 231, 211, 255],
+            targeting_grid_color: [255, 145, 40, 255],
+            targeting_follow_identity: false,
+            targeting_match_grid: false,
         }
     }
 }

@@ -2256,7 +2256,11 @@ impl PreviewSource {
             // A progressive stream may only hold the coarser level already
             // visible in the world. Never ask these bytes for a finer decode.
             let discard = texture_cache::discard_for_side(info.width, info.height, side).max(decoded.unwrap_or(0));
-            let pixels = aurora_assets::decode_j2k(&bytes, discard).ok()?;
+            // A preview can run on a scene worker several levels inside a
+            // Rayon join. The native pnj2k decoder exhausted that stack in
+            // combat preview preparation (0xC00000FD). Use the existing
+            // independent OpenJPEG backend for these small cache copies.
+            let pixels = aurora_assets::j2k::decode_j2k_openjpeg(&bytes, discard).ok()?;
             Some(image(
                 pixels.width,
                 pixels.height,

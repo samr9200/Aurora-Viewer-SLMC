@@ -5211,9 +5211,19 @@ impl App {
                 );
             }
             NetEvent::PhysicsProperties(list) => {
+                let selected = self.build.sel_prims(&self.world);
                 for (local_id, params) in list {
                     self.build.physics.insert(local_id, params);
                     self.build.physics_materials_known.insert(local_id);
+                    let mut matches = selected
+                        .iter()
+                        .copied()
+                        .filter(|&idx| self.world.objects.get(idx).is_some_and(|o| o.key.local_id == local_id));
+                    if let Some(idx) = matches.next()
+                        && matches.next().is_none()
+                    {
+                        self.world.remember_cover_physics(idx, params.shape_type);
+                    }
                 }
             }
             NetEvent::SelectedParcel { handle, sequence, parcel } => {
@@ -11687,6 +11697,21 @@ impl App {
     /// Profile pictures wanted by the UI: request profiles, stream the
     /// picture textures and turn the decoded copies into egui textures.
     fn update_avatar_pics(&mut self, renderer: &mut Renderer) {
+        // Use the same resident texture slot as an ordinary plywood prim;
+        // acquire/release a single streaming interest, without requesting pixels.
+        if self.options_ui.combat_preview.wanted
+            && self.options_ui.page == ui::options::Page::Combat
+            && self.options_ui.tab == ui::options::COMBAT_TRACKING_TAB
+            && self.settings.combat.active_targeting
+        {
+            let wood = aurora_prim::te::DEFAULT_TEXTURE;
+            if !self.options_ui.combat_preview.wood_requested {
+                self.scene.textures.acquire(renderer, wood, crate::scene::textures::TexSource::Asset);
+                self.options_ui.combat_preview.wood_requested = true;
+            }
+            self.scene.textures.note_usage_fixed(&wood, 256.0);
+            self.options_ui.combat_preview.wood = (self.scene.textures.is_loaded(&wood) || self.scene.textures.is_local(&wood)).then(|| self.scene.textures.slot_of(&wood)).flatten();
+        }
         for id in self.chat_ui.wanted_names.drain() {
             self.world.social.want_name(id);
         }
@@ -13893,6 +13918,10 @@ impl App {
             // what carries an edited attachment stands still (pauseAssociatedAvatars),
             // someone else's included while its right-click menu holds it selected
             self.scene.paused_skeletons = crate::build::anim_pause::paused_skeletons(&self.world, &self.build.selection);
+            if self.options_ui.combat_preview.wanted && self.options_ui.combat_preview.aiming && self.options_ui.combat_preview.paused
+                && let Some(copy) = self.world.combat_preview() {
+                self.scene.paused_skeletons.insert(copy);
+            }
             // and what an open Inspect window holds (LLFloaterInspect keeps the
             // selection); not "Inspect avatar", Aurora's own window on all that
             // is worn, which has no counterpart there and leaves the avatar moving
@@ -14277,6 +14306,33 @@ impl App {
                 self.world.shape_tweens.step(Instant::now());
             }
             self.scene.sync(&mut gfx.renderer, &mut self.world, &cull);
+            if !self.demo
+                && self.settings.combat.active_targeting
+                && (!self.settings.combat.targeting_mouselook_only || self.camera.mouselook())
+                && studio_view.is_none()
+                && photo_job.is_none()
+            {
+                let now = Instant::now();
+                if self.world.cover_physics.scan_due(now, &self.world.objects) {
+                    let candidates =
+                        self.scene
+                            .cover_physics_candidates(&self.world, &cull, self.settings.combat.targeting_range.clamp(5.0, 200.0));
+                    let batch = self
+                        .world
+                        .cover_physics
+                        .batch(&self.world.objects, &self.world.regions, &candidates, now);
+                    if let Some(first) = batch.first() {
+                        let body = aurora_llsd::llsd_map! { "object_ids" => aurora_llsd::Llsd::Array(batch.iter().map(|request| aurora_llsd::Llsd::from(request.instance.id)).collect()) };
+                        self.build.cap(
+                            first.instance.key.region,
+                            "GetObjectPhysicsData",
+                            false,
+                            body,
+                            crate::build::edits::CapPurpose::CoverPhysics(batch),
+                        );
+                    }
+                }
+            }
             self.frame_profile.lap(Lap::Sync);
             {
                 // web pages and videos on faces (LLViewerMedia::updateMedia)
@@ -15165,7 +15221,53 @@ impl App {
         }
         let far_terrain = self.far_terrain_frame(&gfx.renderer, studio_view.is_some());
         let (sun_shadows, shadows_to_come) = sun_shadows(self.photo_shadow_quality(), &self.screen);
+        let targeting = &self.settings.combat;
+        let linear_hue = |color: egui::Color32| {
+            let [r, g, b, _] = color.to_srgba_unmultiplied();
+            egui::Rgba::from(egui::Color32::from_rgb(r, g, b)).to_array()
+        };
+        let mouselook = self.camera.mouselook();
+        let demo_targeting = self.demo && std::env::var("AURORA_COVER_HUD").as_deref() == Ok("1");
+        let active_targeting = if (targeting.active_targeting && (!targeting.targeting_mouselook_only || mouselook)
+            || demo_targeting && mouselook)
+            && studio_view.is_none()
+            && photo_job.is_none()
+            && !scene_paused
+        {
+            self.scene.agent_idx.map(|own| aurora_render::ActiveTargeting {
+                own_avatar: own as u32,
+                max_depth: targeting.targeting_max_depth.clamp(0.0, 20.0),
+                range: targeting.targeting_range.clamp(5.0, 200.0),
+                intensity: targeting.targeting_intensity.clamp(0.0, 1.0),
+                avatar_color: linear_hue(ui::colors::c(targeting.targeting_avatar_color)),
+                obstacle_color: linear_hue(ui::colors::c(targeting.targeting_grid_color)),
+                match_grid: targeting.targeting_match_grid,
+            })
+        } else {
+            None
+        };
+        let active_targeting_colors = if active_targeting.is_some() && targeting.targeting_follow_identity {
+            self.world
+                .objects
+                .avatars()
+                .filter_map(|(slot, avatar)| {
+                    ui::colors::targeting_color(&self.world, &avatar.full_id).map(|color| aurora_render::ActiveTargetColor {
+                        slot: slot as u32,
+                        color: linear_hue(color),
+                    })
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
         let mut fp = FrameParams {
+            preview_world_throttle: self.options_ui.combat_preview.wanted
+                && self.capture.is_none()
+                && !self.frame_profile.enabled()
+                && !self.world.rlva.second_camera_blocked()
+                && !self.vr_focused,
+            active_targeting,
+            active_targeting_colors,
             // (a window behind past the driver's budget, or on a card another
             // program keeps busy, pauses its 3D drawing: its 3D targets
             // shrink, texture_budget::Background, busy_pause.rs)
@@ -15247,7 +15349,16 @@ impl App {
                 g[0][3] = style;
                 // (faces still grey are drawn as the grid only with it on)
                 g[1][3] = if self.scene.rez.enabled { 1.0 } else { 0.0 };
+                g[2][3] = self.palette.effect_gain();
                 g
+            },
+            rez_ramp: {
+                let ramp = self.palette.effect_ramp();
+                std::array::from_fn(|i| {
+                    let mut color = egui::Rgba::from(ramp.colors[i]).to_array();
+                    color[3] = f32::from(ramp.positions[i]) / 1000.0;
+                    color
+                })
             },
             selection_pulse: if !self.library_drag.highlighted.is_empty() {
                 self.scene.selection_pulse(Instant::now(), true)
@@ -15918,6 +16029,7 @@ impl App {
         self.controls_held.clear();
         self.controls_pad_yaw = 0.0;
         let mut full = ctx.run_ui(raw, |ui| {
+            self.options_ui.combat_preview.seen = false;
             self.sound_cues.pass_start(ui.ctx());
             // before any field reads its keys: Ctrl+W is the frontmost window's
             ui::close_key::begin(ui.ctx());
@@ -15961,6 +16073,7 @@ impl App {
             // last: the room egui's own pointer test reads (#6657)
             ui::widgets::record_root_room(ui);
         });
+        self.combat_preview_unseen();
         // the layers of tooltips and popups no longer shown, a capture's too
         self.layout_autosave.prune_layers(&ctx);
         // a capture leaves the user's layout as it is (as at exit)
@@ -16655,6 +16768,12 @@ impl App {
         let hidden = self.occluded || self.window_hidden.minimized(&gfx.window).unwrap_or(false);
         crate::window_show::tell_cover(&gfx.window);
         let cap = gaming_mode::cap(cap, self.gaming_mode_pauses() && !timed, hidden, self.outside.focused());
+        // Preferences is foreground, but while a local avatar preview is
+        // visible the world does not need its full interactive frame rate.
+        let preview_cap = self.options_ui.combat_preview.wanted && !timed && !gfx.renderer.vr_engaged();
+        let cap = if preview_cap {
+            if cap > 0.0 { cap.min(60.0) } else { 60.0 }
+        } else { cap };
         // the mode the window presents in, not the setting: Windows' DLSS
         // frame generation presents in the vsync-off mode whatever it says
         let vsync = presents_in_vsync(gfx.renderer.present_mode(), gfx.renderer.vsync());
@@ -16664,7 +16783,7 @@ impl App {
         let cap = self.power_saving_cap(cap, shown, timed, gfx.renderer.vr_engaged());
         // (after it: frame generation rests while it holds the rate)
         gfx.renderer
-            .set_frame_generation_allowed(frame_generation_allowed(self.in_front(), timed, self.power_saving.lowers()));
+            .set_frame_generation_allowed(frame_generation_allowed(self.in_front(), timed, self.power_saving.lowers() || preview_cap));
         // the cap counts the frames shown; with frame generation the loop
         // draws fewer (`drawn_cap`). Vertical sync paces the frames drawn,
         // not the frames shown, so it paces the loop only when the drawn
@@ -21106,8 +21225,13 @@ impl App {
         self.options_ui.game_control = crate::game_control::View::of(&self.game_control.engine);
         self.options_ui.flycam_active = self.joystick.active;
         let before_camera = self.settings.camera.clone();
+        self.combat_preview_stage(ctx);
+        self.options_ui.combat_faction_feed = None;
         let shown = crate::frame_profile::step("options_state", started);
         let mut res = ui::options::show(ctx, p, &self.skin.icons, &mut self.settings, &mut self.options_ui, &mut open);
+        if let Some(preview) = self.options_ui.combat_faction_feed.take() {
+            ui::combat_feedback::inline_preview(ctx, p, &mut self.emoji, preview, &self.settings);
+        }
         if open {
             res.changed |= ui::options::group_color_picker::show(ctx, p, &mut self.options_ui, &mut self.settings, &mut self.world);
         } else {
@@ -23100,7 +23224,10 @@ impl App {
                 // (a first-person VR entry is mouselook underneath: its
                 // crosshair and instructions stay off the desktop mirror)
                 if !vr_active && !bare {
-                    let preview = self.panels.settings && self.options_ui.page == ui::options::Page::Combat;
+                    let preview = self.panels.settings
+                        && self.options_ui.page == ui::options::Page::Combat
+                        && self.options_ui.tab == ui::options::COMBAT_FEEDBACK_TAB
+                        && self.settings.combat.kill_feed;
                     let mut demo_feedback = self.world.combat.settings.clone();
                     let feedback = if self.demo && !preview {
                         &mut demo_feedback
@@ -25759,6 +25886,12 @@ impl ApplicationHandler for App {
                 }
                 if value.split(':').nth(1) == Some("animations-sync") {
                     self.settings.synchronize_animations = true;
+                }
+                if value == "combat/0:preview" {
+                    self.settings.camera.combat_shoulder = true;
+                }
+                if matches!(value.as_str(), "combat/1:preview" | "combat/3:preview") {
+                    self.settings.combat.active_targeting = true;
                 }
                 if value == "avatars/1:group-titles" {
                     self.settings.group_titles = crate::world::names::GroupTitles::AllExceptMine;

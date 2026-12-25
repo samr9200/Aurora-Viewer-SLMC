@@ -29,6 +29,9 @@ pub mod backup;
 pub(crate) mod cx;
 pub mod legacy_lists;
 mod pages;
+pub(crate) use pages::combat::{
+    AIMING as COMBAT_AIMING_TAB, FACTIONS as COMBAT_FACTIONS_TAB, FEEDBACK as COMBAT_FEEDBACK_TAB, TRACKING as COMBAT_TRACKING_TAB,
+};
 /// The rows of the Phototools window, borrowed from the pages.
 mod phototools;
 /// Aurora's own marked in its gradient, outside Preferences too.
@@ -486,6 +489,10 @@ pub struct ShareOffer {
 
 #[derive(Default)]
 pub struct OptionsUi {
+    pub combat_preview: combat_preview::Preview,
+    pub(crate) combat_faction_feed: Option<super::combat_feedback::InlineFeed>,
+    pub(crate) faction_preview_selection: Option<uuid::Uuid>,
+    pub(crate) faction_preview_relation: u8,
     pub group_color_picker: Option<uuid::Uuid>,
     pub group_color_name: String,
     pub group_color_tab: usize,
@@ -740,6 +747,7 @@ pub struct OptionsUi {
     pub restore_status: String,
 }
 
+pub mod combat_preview;
 pub mod group_color_picker;
 
 impl OptionsUi {

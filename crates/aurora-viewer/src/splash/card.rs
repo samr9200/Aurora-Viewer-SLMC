@@ -34,7 +34,8 @@ impl Card {
     /// With its fonts, a few milliseconds.
     pub fn new() -> Card {
         let context = egui::Context::default();
-        let theme = crate::theme::Theme::default();
+        let theme = crate::ui::skin::recovery_theme();
+        crate::interface_colors::set(crate::interface_colors::saved_for_start());
         theme.apply(&context, 1.0);
         // the system's fonts for the scripts the embedded ones lack
         // (Japanese)
@@ -199,21 +200,21 @@ fn background(p: &Palette, ctx: &egui::Context, rect: egui::Rect) -> Vec<egui::e
         aurora_bg::radial_glow_shape(
             rect.left_top() + Vec2::new(rect.width() * 0.18, rect.height() * 0.12),
             rect.width() * 0.95,
-            p.violet,
-            0.24,
+            p.effect_at(1.0),
+            0.24 * p.effect_gain(),
         ),
         aurora_bg::radial_glow_shape(
             rect.right_bottom() - Vec2::new(rect.width() * 0.12, rect.height() * 0.14),
             rect.width() * 0.8,
-            p.teal,
-            0.13,
+            p.effect_at(0.0),
+            0.13 * p.effect_gain(),
         ),
     ];
     // the moment of the sky the login screen opens on
     let mut shapes = aurora_bg::frosted_pane(p, rect, 12.0, rect, lights, 0.0);
-    shapes.push(crate::ui::login::strip(
+    shapes.push(crate::ui::login::theme_strip(
         egui::Rect::from_min_size(rect.min, Vec2::new(rect.width(), 2.0)),
-        &[(0.0, p.violet), (1.0, p.teal)],
+        p,
     ));
     let stroke = widgets::overlay_frame(ctx, p).stroke;
     let corners = ctx.global_style().visuals.window_corner_radius;

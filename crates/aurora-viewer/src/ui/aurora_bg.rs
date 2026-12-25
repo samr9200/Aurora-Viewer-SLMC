@@ -85,7 +85,8 @@ fn shapes(p: &Palette, rect: Rect, visible: Rect, t: f32, alpha: f32, soft: bool
     let mut out = Vec::new();
     let a = alpha.clamp(0.0, 1.0);
     // the flakes fade with the sky
-    let snow = snow.clamp(0.0, 1.0) * a;
+    let fx = a * p.effect_gain();
+    let snow = snow.clamp(0.0, 1.0) * fx;
     let (w, h) = (rect.width(), rect.height());
     let fade = |c: Color32| c.gamma_multiply(a);
 
@@ -118,7 +119,8 @@ fn shapes(p: &Palette, rect: Rect, visible: Rect, t: f32, alpha: f32, soft: bool
         } else {
             Color32::WHITE
         };
-        out.push(Shape::circle_filled(Pos2::new(x, y), s, glow(c, 0.55 * tw * a)));
+        let c = p.particle_color(hash(i + 145), c);
+        out.push(Shape::circle_filled(Pos2::new(x, y), s, glow(c, 0.55 * tw * fx)));
     }
 
     // ---- aurora curtains (additive)
@@ -148,16 +150,18 @@ fn shapes(p: &Palette, rect: Rect, visible: Rect, t: f32, alpha: f32, soft: bool
             };
             let ends = (u * std::f32::consts::PI).sin().powf(0.6); // dims at the edges
             let breathe = 0.8 + 0.2 * (t * 0.25 + phase + u * 3.0).sin();
-            let strength = (0.34 - k as f32 * 0.05) * rays * ends * breathe * a;
-            let tint = mix(*top_c, *low_c, 0.5 + 0.5 * (u * 3.0 + phase + t * 0.05).sin());
+            let strength = (0.34 - k as f32 * 0.05) * rays * ends * breathe * fx;
+            let phase_color = 0.5 + 0.5 * (u * 3.0 + phase + t * 0.05).sin();
+            let tint = p.effect_gradient.map_or_else(|| mix(*top_c, *low_c, phase_color), |ramp| ramp.at(phase_color));
+            let low_c = p.effect_gradient.map_or(*low_c, |ramp| ramp.at(0.25 * phase_color));
             let ht = height * h * (0.75 + 0.25 * (u * 7.0 + phase + t * 0.1).sin());
             // out of focus, the lower edge spreads and loses its brightness
             let (below, peak) = if soft { (0.11, 0.8) } else { (0.035, 1.0) };
             // top (faint, tall), bright lower edge, quick fade below
             aur.vertices.push(v(Pos2::new(x, y - ht), glow(tint, 0.0)));
             aur.vertices.push(v(Pos2::new(x, y - ht * 0.35), glow(tint, strength * 0.55)));
-            aur.vertices.push(v(Pos2::new(x, y), glow(*low_c, strength * peak)));
-            aur.vertices.push(v(Pos2::new(x, y + h * below), glow(*low_c, 0.0)));
+            aur.vertices.push(v(Pos2::new(x, y), glow(low_c, strength * peak)));
+            aur.vertices.push(v(Pos2::new(x, y + h * below), glow(low_c, 0.0)));
         }
         for s in 0..N as u32 {
             let i = start + s * 4;
@@ -179,8 +183,8 @@ fn shapes(p: &Palette, rect: Rect, visible: Rect, t: f32, alpha: f32, soft: bool
     let i = haze.vertices.len() as u32;
     haze.vertices.push(v(hz.left_top(), glow(p.violet, 0.0)));
     haze.vertices.push(v(hz.right_top(), glow(p.violet, 0.0)));
-    haze.vertices.push(v(hz.right_bottom(), glow(p.violet, 0.10 * a)));
-    haze.vertices.push(v(hz.left_bottom(), glow(p.indigo, 0.10 * a)));
+    haze.vertices.push(v(hz.right_bottom(), glow(p.effect_at(1.0), 0.10 * fx)));
+    haze.vertices.push(v(hz.left_bottom(), glow(p.effect_at(0.5), 0.10 * fx)));
     haze.add_triangle(i, i + 1, i + 2);
     haze.add_triangle(i, i + 2, i + 3);
     out.push(Shape::mesh(haze));

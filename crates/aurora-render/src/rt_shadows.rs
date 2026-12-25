@@ -9454,6 +9454,16 @@ impl RtShadows {
 }
 
 impl RtShadows {
+    /// The existing levels as prepared by encode(), for the offline cover experiment.
+    pub(crate) fn cover_scene(&self) -> Option<crate::cover_live::RayScene<'_>> {
+        Some(crate::cover_live::RayScene {
+            static_level: self.tlas.as_ref()?,
+            dynamic_level: self.poser.traced(),
+            posed_records: &self.poser.records,
+            merged_records: &self.merged_records,
+        })
+    }
+
     /// The texture animations' time of this frame (renderer.rs `anim_now`
     /// zw, the shading's): the rays read an animated face's texture at the
     /// frame the eye sees (rt_common.wgsl `diffuse_uv`). (The words after

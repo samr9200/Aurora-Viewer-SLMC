@@ -284,6 +284,7 @@ struct FrameU {
     part_joints: [[u32; 4]; 2],
     part_classes: [[u32; 4]; 8],
     rez_gradient: [[f32; 4]; 3],
+    rez_ramp: [[f32; 4]; 8],
     cascade_vp: [[[f32; 4]; 4]; CASCADES],
     lights: [LightU; MAX_LIGHTS],
     /// Which of `lights` a fragment walks (light_tiles.rs).
@@ -1857,6 +1858,7 @@ struct Pipelines {
     physics_wire: Option<wgpu::RenderPipeline>,
     selection_mask: wgpu::RenderPipeline,
     prim_outline_root: wgpu::RenderPipeline,
+    cover_collision_mask: wgpu::RenderPipeline,
     prim_outline_child: wgpu::RenderPipeline,
     /// One independent selection layer per component, each with a root and child label.
     transparent_prim_outlines: [[wgpu::RenderPipeline; 2]; 4],
@@ -3129,6 +3131,50 @@ enum FrameTarget {
     Offscreen(wgpu::Texture),
 }
 
+/// The world, including its labels and HUD attachments, before the desktop UI.
+/// Kept only while a combat preference preview is visible.
+struct PreviewWorld {
+    texture: wgpu::Texture,
+    view: wgpu::TextureView,
+    blit: wgpu::util::TextureBlitter,
+    reuse_started: Option<Instant>,
+    ui_frames: u32,
+}
+
+impl PreviewWorld {
+    fn new(device: &wgpu::Device, source: &wgpu::Texture) -> Self {
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("combat preview cached world"),
+            size: source.size(),
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: source.format(),
+            usage: wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let view = texture.create_view(&Default::default());
+        Self {
+            texture,
+            view,
+            blit: wgpu::util::TextureBlitter::new(device, source.format()),
+            reuse_started: None,
+            ui_frames: 0,
+        }
+    }
+
+    fn matches(&self, target: &wgpu::Texture) -> bool {
+        self.texture.size() == target.size() && self.texture.format() == target.format()
+    }
+
+    fn capture(&mut self, encoder: &mut wgpu::CommandEncoder, source: &wgpu::Texture) {
+        encoder.copy_texture_to_texture(source.as_image_copy(), self.texture.as_image_copy(), self.texture.size());
+        log::trace!(target: "aurora_render::preview_world", "world refreshed after {} independent UI frames", self.ui_frames);
+        self.reuse_started = None;
+        self.ui_frames = 0;
+    }
+}
+
 impl FrameTarget {
     fn texture(&self) -> &wgpu::Texture {
         match self {
@@ -3248,6 +3294,9 @@ pub(crate) struct Backend {
     ui_targets_backoff: crate::gpu_alloc::Backoff,
     ui_glass: Option<crate::ui_glass::Glass>,
     previews: crate::preview::Cache,
+    combat_previews: crate::preview::combat::Cache,
+    preview_world: Option<PreviewWorld>,
+    preview_world_refused: Option<Instant>,
     selection: Option<crate::selection::Overlay>,
     hud_selection: Option<crate::selection::Overlay>,
     prim_outlines: Option<crate::selection::PrimOutlines>,
@@ -3342,6 +3391,8 @@ pub(crate) struct Backend {
     /// made again until ray tracing is turned off and on.
     rt_failed: bool,
     rt_now: bool,
+    cover_experiment: Option<crate::cover_live::Experiment>,
+    cover_init_failed: bool,
     /// Aurora Weather's fog (fog.rs), made while it is on.
     fog: Option<crate::fog::Fog>,
     /// Aurora Weather's debris (debris.rs): made while it is on.
@@ -7995,6 +8046,9 @@ impl Backend {
             ui_targets_backoff: crate::gpu_alloc::Backoff::default(),
             ui_glass: None,
             previews: crate::preview::Cache::new(settings.aa),
+            combat_previews: Default::default(),
+            preview_world: None,
+            preview_world_refused: None,
             selection: None,
             cutout: None,
             equirect: None,
@@ -8048,6 +8102,8 @@ impl Backend {
             rt_build: None,
             rt_failed: false,
             rt_now: false,
+            cover_experiment: None,
+            cover_init_failed: false,
             fog: None,
             debris: None,
             debris_last: None,
@@ -9645,6 +9701,13 @@ impl Backend {
             wgpu::ColorWrites::RED,
             ObjectHighlight::SolidMask,
         );
+        let cover_collision_mask = outline_ids(
+            "targeting solid obstacle ID",
+            "fs_cover_collision_id",
+            wgpu::TextureFormat::R32Uint,
+            wgpu::ColorWrites::RED,
+            ObjectHighlight::SolidMask,
+        );
         let prim_outline_child = outline_ids(
             "selected child prim ID",
             "fs_prim_outline_child",
@@ -10329,6 +10392,7 @@ impl Backend {
             hud_select_wire: hud_select_wire.resolve(&mut done),
             selection_mask: selection_mask.resolve(&mut done),
             prim_outline_root: prim_outline_root.resolve(&mut done),
+            cover_collision_mask: cover_collision_mask.resolve(&mut done),
             prim_outline_child: prim_outline_child.resolve(&mut done),
             transparent_prim_outlines: transparent_prim_outlines.resolve(&mut done),
             selection_pattern: selection_pattern.resolve(&mut done),
@@ -14019,6 +14083,7 @@ impl Backend {
         ];
         u.part_classes = std::array::from_fn(|i| std::array::from_fn(|j| f.part_classes[i * 4 + j]));
         u.rez_gradient = f.rez_gradient;
+        u.rez_ramp = f.rez_ramp;
         u.view_proj = vp.to_cols_array_2d();
         u.inv_view_proj = vp.inverse().to_cols_array_2d();
         u.inv_view_proj_rot = inv_view_proj_rot(f.proj, view).to_cols_array_2d();
@@ -14172,25 +14237,53 @@ impl Backend {
     /// A frame with no render targets: the interface over black, none of
     /// the passes that need the targets, its glass and blur left out. Its
     /// markers are taken out as the full frame takes them.
-    fn interface_alone(&mut self, target: &wgpu::Texture, ui: Option<crate::ui_frame::UiFrame>) -> Vec<wgpu::CommandBuffer> {
+    fn interface_alone(
+        &mut self,
+        target: &wgpu::Texture,
+        ui: Option<crate::ui_frame::UiFrame>,
+        preview_scene: Option<&SceneGpu>,
+    ) -> Vec<wgpu::CommandBuffer> {
         let view = target.create_view(&wgpu::TextureViewDescriptor::default());
         let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("interface alone"),
         });
         let mut cmds = Vec::new();
         let mut screen = None;
+        let cached = preview_scene.and(self.preview_world.as_ref());
+        if let Some(world) = cached {
+            world.blit.copy(&self.device, &mut encoder, &world.view, &view);
+        }
         // (none on a device lost since the frame began; one lost later is
         // taken at the upload below, #3844)
         let mut ui = ui.filter(|_| !self.lost.get());
         if let Some(ui) = &mut ui {
-            crate::ui_world::take_end(&mut ui.primitives);
+            let labels_end = crate::ui_world::take_end(&mut ui.primitives);
+            if cached.is_some() {
+                // These labels are already in the cached world image.
+                ui.primitives.drain(..labels_end);
+            }
             crate::ui_blur::take_boundary(&mut ui.primitives);
             crate::ui_glass::plain(&mut ui.primitives);
+            if let Some(world) = cached
+                && let Some(glass) = self.ui_glass.as_ref().filter(|g| {
+                    g.matches([self.config.width, self.config.height], ui.pixels_per_point)
+                })
+            {
+                glass.encode(&mut encoder, &world.texture);
+                glass.resolve(&mut ui.primitives, ui.pixels_per_point, glass.texture);
+            }
             crate::ui_glass::skip(&mut ui.primitives);
             crate::label_depth::skip(&mut ui.primitives);
             // the previews draw into targets of their own: they stay, and
             // egui-wgpu gets meshes, not callbacks it does not know
             crate::second_view::replace(&mut ui.primitives, self.second_view_texture());
+            let shared = preview_scene.map(|scene| crate::preview::combat::Shared {
+                scene,
+                records: &self.records_bind_group,
+                records_layout: &self.records_layout,
+                textures_layout: &self.tex_layout,
+            });
+            self.combat_previews.render(&self.device, &self.queue, &mut encoder, &mut self.egui, &mut ui.primitives, ui.pixels_per_point, shared.as_ref());
             self.previews.render(
                 crate::preview::Shower::Viewer,
                 &self.device,
@@ -14228,7 +14321,7 @@ impl Backend {
                         depth_slice: None,
                         resolve_target: None,
                         ops: wgpu::Operations {
-                            load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                            load: if cached.is_some() { wgpu::LoadOp::Load } else { wgpu::LoadOp::Clear(wgpu::Color::BLACK) },
                             store: wgpu::StoreOp::Store,
                         },
                     })],
@@ -14731,19 +14824,36 @@ impl Backend {
             self.present_gate.install(side);
         }
         let outside = std::mem::take(&mut packet.outside);
+        let scene = packet.scene.clone();
         let index = packet.index;
         let mut result = self.render_frame(packet);
         result.equirect = self.equirect_reads.poll();
-        self.draw_outside(outside, index, &mut result);
+        self.draw_outside(outside, &scene, index, &mut result);
+        self.combat_previews.prune(&mut self.egui);
         result
     }
 
     /// The interface's windows outside the viewer's (outside.rs), once the
     /// viewer's own frame is submitted and presented: the texture changes
     /// of the interface are applied, and egui's buffers are free.
-    fn draw_outside(&mut self, packet: crate::outside::Packet, index: u64, result: &mut FrameResult) {
+    fn draw_outside(&mut self, mut packet: crate::outside::Packet, scene: &SceneGpu, index: u64, result: &mut FrameResult) {
         if self.lost.get() {
             return;
+        }
+        // Resolve the resident previews of detached preferences while this frame's
+        // records are still current. A delayed outside-window present keeps only
+        // the resulting texture, never stale draw offsets into the scene arena.
+        if !packet.frames.is_empty() {
+            let mut encoder = self.device.create_command_encoder(&Default::default());
+            let shared = crate::preview::combat::Shared { scene, records: &self.records_bind_group, records_layout: &self.records_layout, textures_layout: &self.tex_layout };
+            let valid = self.records_key == scene.records_key && !self.remake && !self.oom.targets;
+            let mut resolved = false;
+            for (_, frame) in &mut packet.frames {
+                resolved |= frame.ui.resolve_combat_callbacks(|primitive, scale| {
+                    self.combat_previews.render(&self.device, &self.queue, &mut encoder, &mut self.egui, std::slice::from_mut(primitive), scale, valid.then_some(&shared));
+                });
+            }
+            if resolved { crate::device_lost::submit_tracked(&self.lost, &self.queue, index, [encoder.finish()]); }
         }
         self.outside
             .take(&self.device, &self.st_init.adapter, self.config.format, &self.lost, packet);
@@ -15173,6 +15283,16 @@ impl Backend {
             rt: rt_faces,
         } = packet;
         let external_output = output.is_some();
+        let preview_world_enabled = params.preview_world_throttle
+            && !external_output && !self.external && wanted.is_none()
+            && !self.vr.state().engaged()
+            && params.rlva_spheres.is_empty() && params.rlva_overlays.is_empty()
+            && params.rlva_resolution_divisor <= 1
+            && !surface.fg_allowed;
+        let preview_world_force = motion_cut || !picks.is_empty() || !drawn.is_empty() || thumbnail.is_some() || histogram.is_some();
+        if !preview_world_enabled && self.preview_world.take().is_some() {
+            self.motion_cut = true;
+        }
         // (a sub-frame before its shutter's last carries no film frame:
         // only the last is read back, shutter.rs)
         self.film_reads.begin(match wanted {
@@ -15726,12 +15846,39 @@ impl Backend {
             let spent = Spent { writes, lists: draw_lists };
             return self.skip(index, stats, upload_cmds, frame_uploads, spent);
         };
-        if self.oom.targets {
+        let reuse_preview_world = preview_world_enabled
+            && !preview_world_force && !self.oom.targets && !self.remake && !fg_presented
+            && !self.fg_on()
+            && self.pipeline_build.is_none()
+            && matches!(&surface_tex, FrameTarget::Surface(_))
+            && self.preview_world.as_ref().is_some_and(|world| {
+                // A slow full world frame must always yield to the preview.
+                // Start the interval with the first lightweight present, not
+                // while the GPU is still finishing the expensive world frame.
+                world.matches(surface_tex.texture())
+                    && world.reuse_started.is_none_or(|at| at.elapsed() < Duration::from_millis(100))
+            });
+        if reuse_preview_world || self.oom.targets {
             if let Some(faces) = &rt_faces {
                 faces.hand_back();
             }
+            if reuse_preview_world {
+                if let Some(world) = &mut self.preview_world {
+                    world.reuse_started.get_or_insert_with(Instant::now);
+                    world.ui_frames += 1;
+                }
+                // The current shared buffers, including joint palettes, still
+                // need to be bound even on a frame without a world pass.
+                let (masks, masks_made) = self.cull.masks();
+                if scene.records_key != self.records_key || masks_made != self.masks_made {
+                    self.records_bind_group = Self::make_records_bg(&self.device, &self.records_layout, &scene, masks);
+                    self.records_key = scene.records_key;
+                    self.masks_made = masks_made;
+                }
+                self.motion_cut = true;
+            }
             let ui = egui_frame.map(EguiFrame::tessellate);
-            let mut cmds = self.interface_alone(surface_tex.texture(), ui);
+            let mut cmds = self.interface_alone(surface_tex.texture(), ui, reuse_preview_world.then_some(&scene));
             // (a capture gets what the window shows)
             let mut encoder = self.device.create_command_encoder(&Default::default());
             let capture = (wanted == Some(Capture::Full))
@@ -19301,6 +19448,36 @@ impl Backend {
             // no targets): the skeletons its faces build again, `Faces::hand_back`
             faces.hand_back();
         }
+        let targeting = f
+            .active_targeting
+            .filter(|_| f.rlva_spheres.is_empty() && f.rlva_overlays.is_empty() && f.rlva_resolution_divisor <= 1);
+        if !self.external && (targeting.is_some() || crate::cover_live::enabled() || self.cover_experiment.is_some()) {
+            let needs_hud = targeting.is_some() && self.cover_experiment.as_ref().is_some_and(|experiment| !experiment.has_hud());
+            if !self.cover_init_failed && (self.cover_experiment.is_none() || needs_hud) {
+                self.cover_experiment = crate::cover_live::Experiment::new(&self.device, &self.queue, targeting.is_some());
+                self.cover_init_failed = self.cover_experiment.is_none();
+            }
+            if let Some(experiment) = &mut self.cover_experiment {
+                let ray_scene = if self.rt_now {
+                    self.rt.as_ref().and_then(|rt| rt.cover_scene())
+                } else {
+                    None
+                };
+                experiment.encode(
+                    &self.device,
+                    &self.queue,
+                    &mut encoder,
+                    &scene,
+                    &self.targets.depth_ss,
+                    rt_clip_from_world,
+                    fu_camera,
+                    self.frame_index,
+                    ray_scene,
+                    targeting,
+                    &f.active_targeting_colors,
+                );
+            }
+        }
         mark(&mut encoder, MARK_CONTACT_END);
         // ---- soft sun shadows: the shadow of each pixel of the prepass (or
         // of the occlusion depth, with the blended faces opaque enough in it)
@@ -21931,10 +22108,13 @@ impl Backend {
         let draws_prim_outlines = draws_solid_outlines || draws_transparent_outlines;
         let draws_part = rg.part_faces.1 > 0 && self.part_lit && self.part.is_some() && self.part_depth.is_some();
         let draws_fit = self.fit_lit && rg.fit_garment.1 > 0 && rg.fit_body.1 > 0 && self.fit_clip.is_some();
+        let draws_cover_hud = self.cover_experiment.as_ref().is_some_and(|experiment| experiment.draws_hud());
         // ---- post (tonemap) to the swapchain
         {
             let ts = match (&self.timer, timer_slot) {
-                (Some(t), Some(_)) if !draw_huds && !draws_selection && !draws_prim_outlines && !draws_part && !draws_fit => {
+                (Some(t), Some(_))
+                    if !draw_huds && !draws_selection && !draws_prim_outlines && !draws_part && !draws_fit && !draws_cover_hud =>
+                {
                     Some(wgpu::RenderPassTimestampWrites {
                         query_set: &t.query_set,
                         beginning_of_pass_write_index: None,
@@ -22021,6 +22201,32 @@ impl Backend {
                 crate::rt_shadows::ab_marker(),
             );
             calls.set(calls.get() + 1);
+        }
+
+        if let Some(experiment) = &mut self.cover_experiment
+            && experiment.render_hud(
+                &self.device,
+                &mut encoder,
+                &scene,
+                &self.targets.depth_ss,
+                scene_target,
+                &self.groups.b,
+                &self.records_bind_group,
+                &self.pipelines.prim_outline_root,
+                &self.pipelines.cover_collision_mask,
+                match (&self.timer, timer_slot) {
+                    (Some(t), Some(_)) if !draw_huds && !draws_selection && !draws_prim_outlines && !draws_part && !draws_fit => {
+                        Some(wgpu::RenderPassTimestampWrites {
+                            query_set: &t.query_set,
+                            beginning_of_pass_write_index: None,
+                            end_of_pass_write_index: Some(1),
+                        })
+                    }
+                    _ => None,
+                },
+            )
+        {
+            calls.set(calls.get() + 3);
         }
 
         let final_timestamp = |last: bool| match (&self.timer, timer_slot) {
@@ -22465,6 +22671,8 @@ impl Backend {
                 crate::label_depth::skip(labels);
             }
             crate::second_view::replace(&mut ui.primitives, self.second_view_texture());
+            self.combat_previews.render(&self.device, &self.queue, &mut encoder, &mut self.egui, &mut ui.primitives, scale,
+                Some(&crate::preview::combat::Shared { scene: &scene, records: &self.records_bind_group, records_layout: &self.records_layout, textures_layout: &self.tex_layout }));
             self.previews.render(
                 crate::preview::Shower::Viewer,
                 &self.device,
@@ -22772,6 +22980,31 @@ impl Backend {
         // stands between none of the frame's passes)
         if let Some(rt) = &mut self.rt {
             rt.read_timers(&mut encoder);
+        }
+        // Keep a world-only image for up to 100 ms while a local preference
+        // preview is visible. Never retain a modal's or a capture's image.
+        if preview_world_enabled && !fg_on && self.ui_blur.is_none()
+            && surface_tex.texture().usage().contains(wgpu::TextureUsages::COPY_SRC)
+            && !self.lost.get()
+        {
+            let source = surface_tex.texture();
+            if self.preview_world.as_ref().is_none_or(|world| !world.matches(source)) {
+                self.preview_world = None;
+                if self.preview_world_refused.is_none_or(|at| at.elapsed() >= Duration::from_secs(2)) {
+                    let (world, refused) = crate::gpu_alloc::scoped(&self.device, || PreviewWorld::new(&self.device, source));
+                    if self.memory_refused(refused) {
+                        self.preview_world_refused = Some(Instant::now());
+                    } else {
+                        self.preview_world = Some(world);
+                        self.preview_world_refused = None;
+                    }
+                }
+            }
+            if let Some(world) = &mut self.preview_world {
+                world.capture(&mut encoder, source);
+            }
+        } else if preview_world_enabled {
+            self.preview_world = None;
         }
         // ---- egui: the rest of the interface, over the HUD attachments
         if let Some(ui) = &mut ui {

@@ -60,7 +60,7 @@ fn the_accent_and_background_leave_the_marks() {
             &InterfaceColors {
                 accent: accent.and_then(rgba),
                 surface: surface.and_then(rgba),
-                ..Default::default()
+                ..InterfaceColors::skin_defaults()
             },
         );
         let case = format!("{accent:?} on {surface:?}");
@@ -97,7 +97,7 @@ fn the_accent_leaves_the_z_axis_blue() {
             skin,
             &InterfaceColors {
                 accent: rgba(accent),
-                ..Default::default()
+                ..InterfaceColors::skin_defaults()
             },
         );
         assert_ne!(p.indigo_light, skin.indigo_light, "{accent}: the accent family still moves");
@@ -116,7 +116,7 @@ fn the_z_axis_reads_on_a_light_surface() {
         skin(),
         &InterfaceColors {
             surface: rgba("#F4F4F5"),
-            ..Default::default()
+            ..InterfaceColors::skin_defaults()
         },
     );
     for axis in 0..3 {
@@ -151,7 +151,7 @@ fn some(c: Color32) -> Option<Rgba> {
 
 #[test]
 fn nothing_chosen_is_the_skin() {
-    let (p, adjusted) = derive(skin(), &InterfaceColors::default());
+    let (p, adjusted) = derive(skin(), &InterfaceColors::skin_defaults());
     assert_same(&p, &skin());
     assert_eq!(adjusted, Adjusted::default());
 }
@@ -165,6 +165,7 @@ fn the_skin_bases_give_back_the_skin() {
         accent: some(s.violet),
         surface: some(s.panel),
         text: some(s.ink),
+        ..InterfaceColors::skin_defaults()
     };
     let (p, adjusted) = derive(s, &all);
     assert_same(&p, &s);
@@ -172,15 +173,15 @@ fn the_skin_bases_give_back_the_skin() {
     for one in [
         InterfaceColors {
             accent: some(s.violet),
-            ..Default::default()
+            ..InterfaceColors::skin_defaults()
         },
         InterfaceColors {
             surface: some(s.panel),
-            ..Default::default()
+            ..InterfaceColors::skin_defaults()
         },
         InterfaceColors {
             text: some(s.ink),
-            ..Default::default()
+            ..InterfaceColors::skin_defaults()
         },
     ] {
         assert_same(&derive(s, &one).0, &s);
@@ -201,7 +202,7 @@ fn an_accent_moves_its_family_only() {
         s,
         &InterfaceColors {
             accent: rgba("#14B8A6"),
-            ..Default::default()
+            ..InterfaceColors::skin_defaults()
         },
     );
     assert_eq!(p.violet, hex("#14B8A6"));
@@ -210,6 +211,7 @@ fn an_accent_moves_its_family_only() {
         ("violet_light", p.violet_light, s.violet_light),
         ("violet_pale", p.violet_pale, s.violet_pale),
         ("indigo_light", p.indigo_light, s.indigo_light),
+        ("teal", p.teal, s.teal),
     ] {
         assert_ne!(c, was, "{name} follows the accent");
         let ([_, _, h], [_, _, ha]) = (lch(lab(c)), lch(lab(p.violet)));
@@ -221,7 +223,7 @@ fn an_accent_moves_its_family_only() {
     assert!(luminance(p.violet_pale) > luminance(p.violet_light));
     assert!(luminance(p.indigo) < luminance(p.violet));
     for (name, c) in colors(&p) {
-        if !["violet", "indigo", "violet_light", "violet_pale", "indigo_light", "on_accent"].contains(&name) {
+        if !["violet", "indigo", "violet_light", "violet_pale", "indigo_light", "teal", "on_accent"].contains(&name) {
             assert_eq!(
                 c,
                 colors(&s).into_iter().find(|(n, _)| *n == name).map(|(_, c)| c).unwrap_or_default(),
@@ -242,6 +244,7 @@ fn a_tinted_theme_tints_its_surfaces_and_texts() {
             accent: rgba("#EC4899"),
             surface: rgba("#3A2433"),
             text: rgba("#FCE7F3"),
+            ..InterfaceColors::skin_defaults()
         },
     );
     assert_eq!(adjusted, Adjusted::default());
@@ -256,7 +259,8 @@ fn a_tinted_theme_tints_its_surfaces_and_texts() {
     assert!(luminance(p.field) < luminance(p.bar) && luminance(p.bar) < luminance(p.panel));
     assert!(luminance(p.raised) > luminance(p.panel));
     assert!(luminance(p.muted_dim) < luminance(p.muted) && luminance(p.muted) < luminance(p.ink));
-    assert_eq!((p.danger, p.success, p.teal), (s.danger, s.success, s.teal));
+    assert_eq!((p.danger, p.success), (s.danger, s.success));
+    assert!((hue(p.teal) - hue(p.violet)).sin().abs() < 0.35);
 }
 
 /// On a light background the button faces go toward the (dark) text, the
@@ -268,7 +272,7 @@ fn a_light_background_keeps_its_faces_and_texts_apart() {
         &InterfaceColors {
             surface: rgba("#F4F4F8"),
             text: rgba("#1B1E26"),
-            ..Default::default()
+            ..InterfaceColors::skin_defaults()
         },
     );
     assert!(luminance(p.raised) < luminance(p.panel), "{:?}", p.raised);
@@ -287,7 +291,7 @@ fn texts_stay_readable_on_any_background() {
             let chosen = InterfaceColors {
                 surface: some(panel),
                 text: some(text),
-                ..Default::default()
+                ..InterfaceColors::skin_defaults()
             };
             let (p, adjusted) = derive(s, &chosen);
             assert_eq!(p.panel, panel);
@@ -311,7 +315,7 @@ fn any_accent_keeps_its_text_and_shows_on_the_panel() {
             s,
             &InterfaceColors {
                 accent: some(accent),
-                ..Default::default()
+                ..InterfaceColors::skin_defaults()
             },
         );
         assert!(contrast(p.violet, p.panel) >= UI, "{accent:?} → {:?}", p.violet);
@@ -325,7 +329,7 @@ fn any_accent_keeps_its_text_and_shows_on_the_panel() {
             s,
             &InterfaceColors {
                 accent: some(s.violet),
-                ..Default::default()
+                ..InterfaceColors::skin_defaults()
             }
         )
         .0
@@ -337,7 +341,7 @@ fn any_accent_keeps_its_text_and_shows_on_the_panel() {
             s,
             &InterfaceColors {
                 accent: rgba("#FACC15"),
-                ..Default::default()
+                ..InterfaceColors::skin_defaults()
             }
         )
         .0
@@ -366,7 +370,7 @@ fn states_and_links_read_on_any_background() {
             s,
             &InterfaceColors {
                 surface: some(panel),
-                ..Default::default()
+                ..InterfaceColors::skin_defaults()
             },
         );
         for (name, c, was) in [
@@ -389,7 +393,7 @@ fn states_and_links_read_on_any_background() {
         s,
         &InterfaceColors {
             surface: rgba("#FCE7F3"),
-            ..Default::default()
+            ..InterfaceColors::skin_defaults()
         },
     );
     assert!(luminance(light.danger) < luminance(s.danger) && luminance(light.teal) < luminance(s.teal));
@@ -397,7 +401,7 @@ fn states_and_links_read_on_any_background() {
         s,
         &InterfaceColors {
             surface: rgba("#101014"),
-            ..Default::default()
+            ..InterfaceColors::skin_defaults()
         },
     );
     assert_eq!((dark.danger, dark.success, dark.teal), (s.danger, s.success, s.teal));
@@ -413,4 +417,50 @@ fn chat_colours_move_onto_a_light_background() {
         assert!(contrast(moved, ground) >= TEXT, "{c} → {moved:?}");
     }
     assert_eq!(readable(hex("#5EEAD4"), skin().panel, TEXT), hex("#5EEAD4"));
+}
+
+#[test]
+fn red_accent_recolors_the_decorative_ramp() {
+    let s = skin();
+    let (p, _) = derive(s, &InterfaceColors {
+        accent: rgba("#FF2020"),
+        ..InterfaceColors::skin_defaults()
+    });
+    for c in [p.violet, p.teal, p.indigo, p.indigo_light, p.borealis_at(0.0), p.particle_color(0.6, Color32::WHITE)] {
+        assert!(c.r() > c.g() && c.r() > c.b(), "{c:?} should follow red");
+    }
+    assert_eq!(p.success, s.success);
+    assert_eq!(p.danger, s.danger);
+}
+
+#[test]
+fn gradient_stops_preserve_their_position_and_a_solid_is_constant() {
+    let s = skin();
+    let stops = vec![
+        GradientStop { position: 900, color: [255, 0, 0, 255] },
+        GradientStop { position: 250, color: [0, 255, 0, 255] },
+        GradientStop { position: 0, color: [0, 0, 255, 255] },
+    ];
+    let (p, _) = derive(s, &InterfaceColors { gradient: stops, ..InterfaceColors::skin_defaults() });
+    assert_eq!(p.effect_at(0.0), Color32::BLUE);
+    assert_eq!(p.effect_at(0.25), Color32::GREEN);
+    assert_eq!(p.effect_at(0.9), Color32::RED);
+    assert_eq!(p.effect_at(1.0), Color32::RED);
+    let (solid, _) = derive(s, &InterfaceColors {
+        gradient: vec![GradientStop { position: 500, color: [255, 0, 0, 255] }],
+        ..InterfaceColors::skin_defaults()
+    });
+    assert_eq!(solid.effect_at(0.0), solid.effect_at(1.0));
+}
+
+#[test]
+fn combat_defaults_match_the_distribution_theme() {
+    let defaults = InterfaceColors::default();
+    assert_eq!(defaults.accent, Some([213, 0, 0, 255]));
+    assert_eq!(defaults.surface, Some([16, 16, 16, 255]));
+    assert_eq!(defaults.text, Some([242, 0, 0, 255]));
+    assert_eq!(defaults.gradient.len(), 3);
+    assert_eq!(defaults.gradient[1].color, [216, 0, 0, 255]);
+    let saved: InterfaceColors = serde_json::from_str(r#"{"accent":[0,120,255,255]}"#).unwrap();
+    assert!(saved.gradient.is_empty(), "an existing theme keeps its automatic gradient");
 }

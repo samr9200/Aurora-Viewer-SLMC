@@ -31,6 +31,220 @@ impl App {
         }
     }
 
+    /// Finalize once after egui has finished all of its layout passes.
+    pub(super) fn combat_preview_unseen(&mut self) {
+        let shown = std::mem::take(&mut self.options_ui.combat_preview.seen);
+        self.options_ui.combat_preview.wanted = shown;
+        if !shown {
+            self.remove_combat_preview_copy();
+        }
+    }
+
+    fn remove_combat_preview_copy(&mut self) {
+        if std::mem::take(&mut self.options_ui.combat_preview.wood_requested) {
+            self.scene.textures.release(&aurora_prim::te::DEFAULT_TEXTURE);
+        }
+        self.options_ui.combat_preview.release_wood();
+        if let Some(copy) = self.world.combat_preview() {
+            self.scene.watched.remove(&copy);
+            self.world.remove_combat_preview();
+        }
+        self.options_ui.combat_preview.reset_stage();
+    }
+
+    /// The preference cards draw the ordinary scene's resident faces. An
+    /// independent animated local skeleton is only needed by the OTS card;
+    /// the tracking cards can draw our current avatar directly.
+    pub(super) fn combat_preview_stage(&mut self, _ctx: &egui::Context) {
+        use crate::ui::options::combat_preview::Picture;
+        use crate::ui::options::{COMBAT_AIMING_TAB, COMBAT_FACTIONS_TAB, COMBAT_TRACKING_TAB, Page};
+        use aurora_render::preview::combat::{Avatar, AvatarFace};
+        let tab = self.options_ui.tab;
+        let aiming = tab == COMBAT_AIMING_TAB;
+        if tab != COMBAT_TRACKING_TAB && std::mem::take(&mut self.options_ui.combat_preview.wood_requested) {
+            self.scene.textures.release(&aurora_prim::te::DEFAULT_TEXTURE);
+            self.options_ui.combat_preview.release_wood();
+        }
+        let enabled = if aiming {
+            self.settings.camera.combat_shoulder
+        } else {
+            tab == COMBAT_FACTIONS_TAB || self.settings.combat.active_targeting
+        };
+        if self.options_ui.page != Page::Combat
+            || !(aiming || tab == COMBAT_TRACKING_TAB || tab == COMBAT_FACTIONS_TAB)
+            || !enabled
+            || !self.in_world()
+            || self.world.rlva.second_camera_blocked()
+        {
+            self.remove_combat_preview_copy();
+            return;
+        }
+        if !self.options_ui.combat_preview.wanted {
+            return;
+        }
+        let now = Instant::now();
+        let tick = self.options_ui.combat_preview.tick(now, aiming);
+        let own_id = self.world.agent_id;
+        if aiming && (self.options_ui.combat_preview.motion_update_due(now) || self.world.combat_preview().is_none()) {
+            let state = self.options_ui.combat_preview.motion();
+            let mut assets = self
+                .settings
+                .ao
+                .accounts
+                .get(&own_id)
+                .filter(|account| account.enabled)
+                .and_then(|account| self.ao_catalog.selected(account.selected))
+                .and_then(|set| set.animation_config(state))
+                .map(|config| usable_animations(config, |slot| self.ao_runtime.index(state, slot)))
+                .unwrap_or_default();
+            if assets.is_empty() {
+                assets.push(state.motion());
+            }
+            let base: Vec<_> = self
+                .world
+                .animations_of(&own_id)
+                .iter()
+                .filter(|a| !self.ao_runtime.plays(&a.id) && crate::ao::State::from_motion(a.id).is_none())
+                .copied()
+                .collect();
+            if let Some(copy) = self.world.update_combat_preview(base, &assets, now) {
+                self.scene.watched.insert(copy);
+                self.scene.share_held_positions(&own_id, &copy);
+            }
+        } else if !aiming && let Some(copy) = self.world.combat_preview() {
+            self.scene.watched.remove(&copy);
+            self.world.remove_combat_preview();
+        }
+        // Never carry raw arena offsets from an earlier frame, even while
+        // the next outfit or local animation skeleton is coming online.
+        let previous = self.options_ui.combat_preview.picture.take();
+        let world = &self.world;
+        let collect = |root: usize| {
+            let mut faces = Vec::new();
+            for idx in world.objects.subtree(root) {
+                let Some(g) = self.scene.gpu.get(idx) else { continue };
+                if g.hud || g.rlva_hidden || g.avatar(idx) != Some(root) {
+                    continue;
+                }
+                for face in &g.faces {
+                    if face.pass == crate::scene::Pass::Hidden || face.fully_transparent() {
+                        continue;
+                    }
+                    faces.push(AvatarFace {
+                        draw: face.cmd,
+                        blended: face.pass == crate::scene::Pass::Blend,
+                    });
+                }
+            }
+            faces
+        };
+        let Some(own) = world.objects.index_of_uuid(&own_id) else { return };
+        let mut wearer = own_id;
+        let mut root = own;
+        let mut faces = collect(own);
+        // A mesh avatar often has *no* system body faces: judge readiness
+        // over all of its worn meshes, not just the avatar's root prim.
+        if aiming
+            && let Some(copy) = world.combat_preview()
+            && let Some(idx) = world.objects.index_of_uuid(&copy)
+            && self.scene.gpu.get(idx).is_some_and(|g| g.is_avatar)
+            && world.avatar_poses.contains_key(&copy)
+        {
+            let posed_faces = collect(idx);
+            if !posed_faces.is_empty() && posed_faces.len() >= faces.len().saturating_mul(3).div_ceil(4) {
+                wearer = copy;
+                root = idx;
+                faces = posed_faces;
+            }
+        }
+        let Some((origin, rotation, _)) = crate::scene::Scene::object_transform(world, root, now, 0) else {
+            return;
+        };
+        let Some(root_gpu) = self.scene.gpu.get(root) else { return };
+        if root_gpu.rlva_hidden || root_gpu.rlva_silhouette || faces.is_empty() {
+            return;
+        }
+        let height = self
+            .scene
+            .neutral_body_height(&wearer)
+            .or_else(|| self.scene.neutral_body_height(&own_id))
+            .unwrap_or(1.8)
+            .clamp(0.5, 5.0);
+        let low = -self
+            .scene
+            .pelvis_to_foot(&wearer)
+            .or_else(|| self.scene.pelvis_to_foot(&own_id))
+            .unwrap_or(height * 0.52);
+        let eye = self.scene.eyes_midpoint_offset(world, &wearer).unwrap_or(Vec3::Z * (low + height - 0.12));
+        let height = height.max((eye.z - low + 0.17).clamp(0.5, 5.0));
+        let high = low + height;
+        let frame = crate::object_stage::Frame {
+            center: Vec3::Z * (low + height * 0.5),
+            radius: (height * 0.60).max(0.5),
+            low,
+        };
+        let center = frame.center;
+        let scale = frame.radius;
+        let bounds = [
+            (Vec3::new(-height * 0.23, -height * 0.33, low) - center) / scale,
+            (Vec3::new(height * 0.23, height * 0.33, high) - center) / scale,
+        ];
+        // Static pictures redraw on outfit and texture changes or changed
+        // View settings. Poll the resident data at four Hz; do not redraw
+        // an unchanged picture every time we poll.
+        if !aiming && (tick || self.options_ui.combat_preview.static_signature.is_none()) {
+            use std::hash::{Hash, Hasher};
+            let mut hash = std::collections::hash_map::DefaultHasher::new();
+            let mut textures = std::collections::HashSet::new();
+            for idx in world.objects.subtree(root) {
+                let Some(g) = self.scene.gpu.get(idx) else { continue };
+                if g.hud || g.rlva_hidden || g.avatar(idx) != Some(root) {
+                    continue;
+                }
+                world.objects.get(idx).map(|o| o.full_update_serial).hash(&mut hash);
+                g.tex_generation.hash(&mut hash);
+                g.mat_generation.hash(&mut hash);
+                for face in &g.faces {
+                    face.cmd.record.hash(&mut hash);
+                    face.cmd.first_index.hash(&mut hash);
+                    face.cmd.index_count.hash(&mut hash);
+                    face.cmd.base_vertex.hash(&mut hash);
+                    face.te_alpha.to_bits().hash(&mut hash);
+                    for id in std::iter::once(face.tex_id).chain(face.aux_tex) {
+                        if !id.is_nil() && textures.insert(id) {
+                            id.hash(&mut hash);
+                            self.scene.textures.preview_source_unnamed(&id).revision().hash(&mut hash);
+                            self.scene.textures.is_loaded(&id).hash(&mut hash);
+                        }
+                    }
+                }
+            }
+            let signature = hash.finish();
+            let preview = &mut self.options_ui.combat_preview;
+            if preview.static_signature != Some(signature) {
+                preview.static_signature = Some(signature);
+                preview.revision = preview.revision.wrapping_add(1);
+            }
+        }
+        let preview = &mut self.options_ui.combat_preview;
+        // Camera motion updates at up to 60 Hz, static samples at 4 Hz, while the
+        // draw handles above always refer to the current scene snapshot.
+        let eye = if tick { eye } else { previous.as_ref().map_or(eye, |p| p.eye) };
+        let to_stage = Mat4::from_scale(Vec3::splat(1.0 / scale)) * Mat4::from_translation(-center) * Mat4::from_quat(rotation.inverse());
+        preview.picture = Some(Picture {
+            avatar: Avatar {
+                faces: faces.into(),
+                origin,
+                to_stage,
+                revision: preview.revision,
+            },
+            frame,
+            eye,
+            bounds,
+            identity: crate::ui::colors::targeting_color(world, &own_id),
+        });
+    }
+
     /// The import window's copy, its stage's model and the bound animation
     /// the copy alone needed go.
     fn remove_import_preview_copy(&mut self) {

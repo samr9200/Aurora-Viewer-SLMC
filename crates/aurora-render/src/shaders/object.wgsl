@@ -3013,11 +3013,18 @@ var<private> rez_fw: vec3<f32> = vec3<f32>(0.0);
 
 // The brand gradient at `t` (0 the leading edge, 1 the trail), linear.
 fn rez_gradient(t: f32) -> vec3<f32> {
-    let u = clamp(t, 0.0, 1.0) * 2.0;
-    let a = frame.rez_gradient[0].rgb;
-    let b = frame.rez_gradient[1].rgb;
-    let c = frame.rez_gradient[2].rgb;
-    return select(mix(b, c, u - 1.0), mix(a, b, u), u < 1.0);
+    let u = clamp(t, 0.0, 1.0);
+    var color = frame.rez_ramp[0].rgb;
+    for (var i = 1u; i < 8u; i += 1u) {
+        let a = frame.rez_ramp[i - 1u];
+        let b = frame.rez_ramp[i];
+        if (u < b.w) {
+            color = mix(a.rgb, b.rgb, clamp((u - a.w) / max(b.w - a.w, 0.000001), 0.0, 1.0));
+            break;
+        }
+        color = b.rgb;
+    }
+    return color * frame.rez_gradient[2].w;
 }
 
 fn rez_hash(p: vec3<f32>) -> f32 {
@@ -3028,20 +3035,12 @@ fn rez_hash(p: vec3<f32>) -> f32 {
 // the axis a face is square to (it would light the whole face); faded out
 // where the lines get closer than a few pixels.
 fn rez_lines(p: vec3<f32>, n: vec3<f32>, step: f32) -> f32 {
-    let fw = max(rez_fw / step, vec3<f32>(1e-5));
-    let q = abs(fract(p / step - 0.5) - 0.5);
-    let l = vec3<f32>(1.0) - smoothstep(fw * 0.5, fw * 1.5, q);
-    let along = vec3<f32>(1.0) - smoothstep(vec3<f32>(0.75), vec3<f32>(0.95), abs(n));
-    let dense = vec3<f32>(1.0) - smoothstep(vec3<f32>(0.12), vec3<f32>(0.35), fw);
-    let w = l * along * dense;
-    return max(w.x, max(w.y, w.z));
+    return surface_grid_lines(p, n, step, rez_fw);
 }
 
 // Horizontal scanlines `step` apart, a pixel wide.
 fn rez_scan(z: f32, step: f32) -> f32 {
-    let fw = max(rez_fw.z / step, 1e-5);
-    let q = abs(fract(z / step - 0.5) - 0.5);
-    return (1.0 - smoothstep(fw * 0.5, fw * 1.5, q)) * (1.0 - smoothstep(0.12, 0.35, fw));
+    return surface_grid_scan(z, step, rez_fw.z);
 }
 
 // The look of what is still to come: a dark tint of the surface, lines in
@@ -5109,6 +5108,13 @@ fn prim_outline_coverage(in: VsOut, front: bool, keep_invisible: bool) {
 @fragment
 fn fs_prim_outline_root(in: VsOut, @builtin(front_facing) front: bool) -> @location(0) u32 {
     prim_outline_coverage(in, front, false);
+    return records[in.record].identity.y;
+}
+
+// Local targeting uses the collision geometry of the selected solid prim,
+// including visually transparent or alpha-masked portions.
+@fragment
+fn fs_cover_collision_id(in: VsOut) -> @location(0) u32 {
     return records[in.record].identity.y;
 }
 

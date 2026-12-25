@@ -227,7 +227,7 @@ pub(super) fn paint(env: &Env<'_>, surface: Rect, combo: &Combo, total: u32, fad
             }
             let reach = 1.0 - (1.0 - k).powi(3);
             let radius = h * 0.5 + (24.0 + 8.0 * ring) * reach;
-            let line = aurora::light(color, fade * (1.0 - k), 0.6);
+            let line = aurora::light(color, fade * (1.0 - k) * p.effect_gain(), 0.6);
             Outline::circle(center, radius, ppp).stroke(&mut sparks, 2.6 * (1.0 - k), line);
         }
         for k in 0..SPARKS {
@@ -236,9 +236,11 @@ pub(super) fn paint(env: &Env<'_>, surface: Rect, combo: &Combo, total: u32, fad
             let angle = k as f32 * 2.399_963 + streak as f32;
             let reach = 22.0 + 18.0 * ((k * 7) % SPARKS) as f32 / SPARKS as f32;
             let at = center + Vec2::angled(angle) * (h * 0.7 + reach * out) + Vec2::new(0.0, 6.0 * burst * burst);
-            let color = p.borealis_at(k as f32 / (SPARKS - 1) as f32);
-            Outline::circle(at, 4.5 * flare, ppp).dot(&mut sparks, aurora::light(color, 0.35 * fade * flare, 0.4));
-            Outline::circle(at, 1.8 * flare + 0.4, ppp).dot(&mut sparks, aurora::light(color, fade * flare, 0.8));
+            let t = k as f32 / (SPARKS - 1) as f32;
+            let color = p.particle_color(t, p.borealis_at(t));
+            let strength = fade * flare * p.effect_gain();
+            Outline::circle(at, 4.5 * flare, ppp).dot(&mut sparks, aurora::light(color, 0.35 * strength, 0.4));
+            Outline::circle(at, 1.8 * flare + 0.4, ppp).dot(&mut sparks, aurora::light(color, strength, 0.8));
         }
         painter.add(Shape::mesh(sparks));
     }
