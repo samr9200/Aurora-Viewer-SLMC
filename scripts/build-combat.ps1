@@ -43,6 +43,7 @@ if (-not (Test-Path -LiteralPath $compiled -PathType Leaf)) {
 # running, Windows keeps the previous executable in place; do not create
 # additional differently named test executables.
 $staged = Join-Path $folder ('.aurora-combat-' + [Guid]::NewGuid().ToString('N') + '.tmp')
+$backup = "$staged.backup"
 try {
     Copy-Item -LiteralPath $compiled -Destination $staged
     if ((Get-FileHash -LiteralPath $compiled).Hash -ne (Get-FileHash -LiteralPath $staged).Hash) {
@@ -50,10 +51,13 @@ try {
     }
     if (Test-Path -LiteralPath $launcher) {
         try {
-            [IO.File]::Replace($staged, $launcher, $null)
+            # PowerShell may marshal a null backup argument as an empty
+            # path, which File.Replace rejects. Use a real temporary backup.
+            [IO.File]::Replace($staged, $launcher, $backup)
         } catch {
             throw "Could not replace $launcher. Close the running Aurora Combat viewer and retry staging. $($_.Exception.Message)"
         }
+        Remove-Item -LiteralPath $backup -ErrorAction SilentlyContinue
     } else {
         [IO.File]::Move($staged, $launcher)
     }
