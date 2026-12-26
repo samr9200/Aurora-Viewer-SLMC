@@ -19475,6 +19475,7 @@ impl Backend {
                     ray_scene,
                     targeting,
                     &f.active_targeting_colors,
+                    &lists.terrain_shadow_casters,
                 );
             }
         }

@@ -44,12 +44,18 @@ impl Motion {
 struct Sample {
     depth: f32,
     distance: f32,
+    loop_start: Option<f64>,
+    grid_override: Option<bool>,
+    grid_setting: bool,
 }
 impl Default for Sample {
     fn default() -> Self {
         Self {
-            depth: 1.0,
+            depth: 0.0,
             distance: 12.0,
+            loop_start: None,
+            grid_override: None,
+            grid_setting: false,
         }
     }
 }
@@ -147,12 +153,24 @@ impl Preview {
 
     pub fn show(&mut self, ui: &mut egui::Ui, p: &Palette, settings: &Settings, aiming: bool) {
         ui.vertical(|ui| {
+            let now = ui.input(|i| i.time);
+            let depth_max = (settings.combat.targeting_depths().1 + 1.0).max(5.0);
+            if !aiming {
+                if self.sample.grid_setting != settings.combat.targeting_show_grid {
+                    self.sample.grid_setting = settings.combat.targeting_show_grid;
+                    self.sample.grid_override = None;
+                }
+                if let Some(start) = self.sample.loop_start {
+                    let phase = ((now - start) / 8.0 * std::f64::consts::TAU) as f32;
+                    self.sample.depth = depth_max * (0.5 - 0.5 * phase.cos());
+                }
+            }
             let width = ui.available_width().max(80.0);
             let height = (width * 0.46).clamp(340.0, 390.0);
             let (rect, _) = ui.allocate_exact_size(Vec2::new(width, height), egui::Sense::hover());
             if ui.is_rect_visible(rect) {
                 self.seen = true;
-                ui.ctx().request_repaint_after(if aiming { TICK } else { STATIC_TICK });
+                ui.ctx().request_repaint_after(if aiming || self.sample.loop_start.is_some() { TICK } else { STATIC_TICK });
                 if let Some(picture) = self.picture.as_ref() {
                     if aiming {
                         aiming_picture(ui, p, rect, picture, &settings.camera, self.elapsed, self.motion);
@@ -217,16 +235,29 @@ impl Preview {
                 });
             } else {
                 ui.horizontal_wrapped(|ui| {
-                    ui.add(
-                        egui::Slider::new(&mut self.sample.depth, 0.0..=20.0)
+                    if ui.add(
+                        egui::Slider::new(&mut self.sample.depth, 0.0..=depth_max)
                             .text(tr!("combat-preview-depth"))
+                            .fixed_decimals(2)
                             .suffix(" m"),
-                    );
+                    ).changed() {
+                        self.sample.loop_start = None;
+                    }
                     ui.add(
-                        egui::Slider::new(&mut self.sample.distance, 5.0..=200.0)
+                        egui::Slider::new(&mut self.sample.distance, 5.0..=aurora_render::ACTIVE_TARGETING_RANGE)
                             .text(tr!("combat-preview-distance"))
                             .suffix(" m"),
                     );
+                });
+                ui.horizontal_wrapped(|ui| {
+                    let mut animate = self.sample.loop_start.is_some();
+                    if ui.checkbox(&mut animate, tr!("combat-preview-depth-loop")).changed() {
+                        self.sample.loop_start = animate.then_some(now);
+                    }
+                    let mut show_grid = self.sample.grid_override.unwrap_or(settings.combat.targeting_show_grid);
+                    if ui.checkbox(&mut show_grid, tr!("combat-preview-show-grid")).changed() {
+                        self.sample.grid_override = Some(show_grid);
+                    }
                 });
                 if settings.combat.targeting_follow_identity {
                     let selected = self
@@ -277,6 +308,7 @@ impl Preview {
             None,
             0.0,
             self.sample.distance,
+            false,
             "exposed",
         );
         {
@@ -292,6 +324,7 @@ impl Preview {
                 Some(covered),
                 self.sample.depth,
                 self.sample.distance,
+                self.sample.grid_override.unwrap_or(combat.targeting_show_grid),
                 "cover",
             );
             if self.wood.is_none() {
@@ -405,6 +438,7 @@ fn target_picture(
     covered: Option<Wall>,
     depth: f32,
     distance: f32,
+    show_grid: bool,
     key: &str,
 ) {
     let center = (picture.bounds[0] + picture.bounds[1]) * 0.5;
@@ -413,6 +447,7 @@ fn target_picture(
         let [r, g, b, _] = color.to_srgba_unmultiplied();
         egui::Rgba::from(Color32::from_rgb(r, g, b)).to_array()
     };
+    let (hatch_depth, fade_depth) = combat.targeting_depths();
     let view = View {
         compact: false,
         background: p.field.to_normalized_gamma_f32(),
@@ -434,11 +469,12 @@ fn target_picture(
             meters_per_unit: picture.frame.radius,
             thickness: depth,
             distance,
-            max_depth: combat.targeting_max_depth,
-            range: combat.targeting_range,
+            hatch_depth,
+            fade_depth,
             intensity: combat.targeting_intensity,
             avatar_color: linear(avatar),
             grid_color: linear(grid),
+            show_grid,
         }),
         ..View::default()
     };
@@ -567,6 +603,7 @@ pub(crate) fn faction_preview(
             };
             let grid = if s.combat.targeting_match_grid { track } else { colors::c(s.combat.targeting_grid_color) };
             let linear = |color: Color32| egui::Rgba::from(color).to_array();
+            let (hatch_depth, fade_depth) = s.combat.targeting_depths();
             let view = View {
                 compact: false,
                 background: p.field.to_normalized_gamma_f32(),
@@ -579,11 +616,12 @@ pub(crate) fn faction_preview(
                     meters_per_unit: picture.frame.radius,
                     thickness: 0.0,
                     distance: 12.0,
-                    max_depth: s.combat.targeting_max_depth,
-                    range: s.combat.targeting_range,
+                    hatch_depth,
+                    fade_depth,
                     intensity: s.combat.targeting_intensity,
                     avatar_color: linear(track),
                     grid_color: linear(grid),
+                    show_grid: s.combat.targeting_show_grid,
                 }),
                 ..View::default()
             };

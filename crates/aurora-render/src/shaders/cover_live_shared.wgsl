@@ -11,10 +11,11 @@ struct CoverParams {
     display_vp: mat4x4<f32>,
     display_inverse_vp: mat4x4<f32>,
     display_camera: vec4<f32>,
-    // Maximum cumulative solid depth (m), HUD opacity, query/depth axes match, grid follows avatar hue.
+    // Full hatch depth (m), silhouette fade depth (m), HUD opacity, grid follows avatar hue.
     settings: vec4<f32>,
     avatar_color: vec4<f32>,
     obstacle_color: vec4<f32>,
+    hud: vec4<u32>,
 }
 struct CoverObject {
     sphere: vec4<f32>,
@@ -37,7 +38,11 @@ struct CoverRayData {
 // as long solid intervals. Each sample has a bounded, independent hit list.
 const COVER_HITS: u32 = 128u;
 const COVER_ENTRY: u32 = 0x80000000u;
-const COVER_DEPTH_MASK: u32 = 0x7fffffffu;
+// The 300 m detection range fits in 20 millimetre depth bits. Store the
+// absolute incidence cosine in the next 11 bits without growing the hit list.
+const COVER_DEPTH_MASK: u32 = 0x000fffffu;
+const COVER_INCIDENCE_SHIFT: u32 = 20u;
+const COVER_INCIDENCE_MAX: u32 = 2047u;
 const COVER_AMBIGUOUS: u32 = 1u;
 const COVER_OVERFLOW: u32 = 2u;
 const COVER_COINCIDENT: u32 = 4u;
@@ -49,6 +54,7 @@ const COVER_PHYSICS_UNKNOWN: u32 = 4096u;
 
 struct CoverResult {
     count: u32, thickness: i32, crossings: u32, flags: u32, nearest_key: u32,
+    visual_thickness: i32,
 }
 struct AvatarCandidate {
     sphere: vec4<f32>,
@@ -153,13 +159,14 @@ fn compact_avatars(@builtin(global_invocation_id) gid: vec3<u32>) {
     let j = gid.x;
     if j >= cover.sizes.z { return; }
     let o = cover_objects[j];
+    let target_distance=distance(o.sphere.xyz,cover.camera.xyz);
     let visible = (o.flags & 1u) != 0u && (o.flags & (8u|128u|512u)) == 0u &&
-        distance(o.sphere.xyz,cover.camera.xyz)-o.sphere.w < cover.camera.w && sphere_in_view(o.sphere);
+        target_distance-o.sphere.w < cover.camera.w && sphere_in_view(o.sphere);
     let rigid = visible && (o.flags & (2u|4u|32u|1024u|COVER_NO_COLLISION)) == 0u;
     // Evaluate the world-object broad phase once instead of for every face.
     cover_object_candidates[j] = u32(rigid);
     if !visible || (o.flags & 3u) != 3u || o.anchor != 0u { return; }
-    if cover.options.w!=0u && (j==cover.options.w-1u || o.avatar==cover.options.w-1u || (o.state&4u)!=0u) { return; }
+    if cover.options.w!=0u && (target_distance>=cover.camera.w || j==cover.options.w-1u || o.avatar==cover.options.w-1u || (o.state&4u)!=0u) { return; }
     let at = atomicAdd(&cover_avatars.count,1u);
     if at < arrayLength(&cover_avatars.entries) {
         cover_avatars.entries[at] = AvatarCandidate(o.sphere,j,array<u32,3>(0u,0u,0u));
@@ -181,7 +188,6 @@ fn compact_avatars(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
 }
 fn classify_depth(ray: vec4<f32>,pixel:vec2<u32>, exact_pixel:bool) -> u32 {
-    if cover.settings.z==0.0 { return 0u; }
     let z=textureLoad(cover_depth,vec2<i32>(pixel),0);
     if z <= 0.0 { return 0u; }
     let ndc=pixel_ndc(pixel,textureDimensions(cover_depth));
@@ -284,12 +290,14 @@ fn cover_hit(i:u32,record:u32,tri:CoverTriangle,t:f32) {
     let object=cull_face(record).object;
     let model=record_model(record);
     let orientation=dot(cross(model[0].xyz,model[1].xyz),model[2].xyz);
-    let facing=dot(cross(tri.b-tri.a,tri.c-tri.a),ray.direction_limit.xyz);
+    let normal=cross(tri.b-tri.a,tri.c-tri.a);
+    let facing=dot(normal,ray.direction_limit.xyz);
     let entry=select((facing < 0.0), (facing > 0.0), (orientation < 0.0));
-    let depth=u32(round(t*1000.0));
+    let depth=min(u32(round(t*1000.0)),COVER_DEPTH_MASK);
+    let incidence=u32(round(clamp(abs(facing)/max(length(normal),1e-12),0.0,1.0)*f32(COVER_INCIDENCE_MAX)));
     let slot=atomicAdd(&cover_hit_counts[i],1u);
     if slot<COVER_HITS {
-        cover_crossings[i*COVER_HITS+slot]=vec2<u32>(object,depth|select(0u,COVER_ENTRY,entry));
+        cover_crossings[i*COVER_HITS+slot]=vec2<u32>(object,depth|(incidence<<COVER_INCIDENCE_SHIFT)|select(0u,COVER_ENTRY,entry));
     }
 }
 
@@ -322,7 +330,7 @@ fn resolve_cover(@builtin(global_invocation_id) gid:vec3<u32>) {
         }
         cover_crossings[base+k]=key;
     }
-    var result=CoverResult(0u,0,0u,select(0u,COVER_AMBIGUOUS|COVER_OVERFLOW,raw>COVER_HITS),0u);
+    var result=CoverResult(0u,0,0u,select(0u,COVER_AMBIGUOUS|COVER_OVERFLOW,raw>COVER_HITS),0u,0);
     var j=0u;
     while j<count {
         let object=cover_crossings[base+j].x;
@@ -332,17 +340,24 @@ fn resolve_cover(@builtin(global_invocation_id) gid:vec3<u32>) {
         result.count+=1u;
         var winding=0i;
         var start=0u;
+        var entry_incidence=0u;
         while j<count && cover_crossings[base+j].x==object {
             let depth=cover_crossings[base+j].y&COVER_DEPTH_MASK;
             var front=false;
             var back=false;
+            var front_incidence=0u;
+            var back_incidence=0u;
             // Anchor tolerance to the earliest depth, so near hits cannot
             // transitively merge a thicker interval.
             while j<count && cover_crossings[base+j].x==object &&
                 (cover_crossings[base+j].y&COVER_DEPTH_MASK)<=depth+2u {
-                let entry=(cover_crossings[base+j].y&COVER_ENTRY)!=0u;
+                let packed=cover_crossings[base+j].y;
+                let entry=(packed&COVER_ENTRY)!=0u;
+                let incidence=(packed>>COVER_INCIDENCE_SHIFT)&COVER_INCIDENCE_MAX;
                 front=front||entry;
                 back=back||!entry;
+                if entry { front_incidence=max(front_incidence,incidence); }
+                else { back_incidence=max(back_incidence,incidence); }
                 j+=1u;
             }
             if front && back {
@@ -351,11 +366,22 @@ fn resolve_cover(@builtin(global_invocation_id) gid:vec3<u32>) {
             }
             result.crossings+=1u;
             if front {
-                if winding==0 { start=depth; }
+                if winding==0 {
+                    start=depth;
+                    entry_incidence=front_incidence;
+                }
                 winding+=1;
             } else if winding>0 {
                 winding-=1;
-                if winding==0 { result.thickness+=i32(depth-start); }
+                if winding==0 {
+                    let length_mm=depth-start;
+                    result.thickness+=i32(length_mm);
+                    // Use the nearer-normal thickness of the paired
+                    // surfaces for the visual cue. A thin slab remains
+                    // thin even when the camera grazes along it.
+                    let incidence=max(1u,min(entry_incidence,back_incidence));
+                    result.visual_thickness+=i32(round(f32(length_mm)*f32(incidence)/f32(COVER_INCIDENCE_MAX)));
+                }
             } else {
                 // A camera inside a solid and an open/backwards face are
                 // indistinguishable without geometry beyond the ray segment.

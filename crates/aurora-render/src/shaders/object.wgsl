@@ -5115,7 +5115,12 @@ fn fs_prim_outline_root(in: VsOut, @builtin(front_facing) front: bool) -> @locat
 // including visually transparent or alpha-masked portions.
 @fragment
 fn fs_cover_collision_id(in: VsOut) -> @location(0) u32 {
-    return records[in.record].identity.y;
+    let rec=records[in.record];
+    let id=select(rec.identity.y,0x7fffffffu,(rec.flags.x&FLAG_TERRAIN)!=0u);
+    // Preserve collision through a visually transparent surface while
+    // allowing ordinary opaque backfaces to respect actual scene depth.
+    let alpha=(rec.flags.x&(FLAG_ALPHA_MASK|FLAG_ALPHA_BLEND))!=0u||rec.base_color.a<0.999;
+    return id|select(0u,0x80000000u,alpha);
 }
 
 @fragment

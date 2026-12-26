@@ -1912,11 +1912,12 @@ mod tests {
                 meters_per_unit: 1.0,
                 thickness: 1.0,
                 distance: 10.0,
-                max_depth: 5.0,
-                range: 40.0,
+                hatch_depth: 1.0,
+                fade_depth: 4.0,
                 intensity: 1.0,
                 avatar_color: [1.0, 0.0, 0.0, 1.0],
                 grid_color: [0.0, 1.0, 0.0, 1.0],
+                show_grid: true,
             }),
             ..Default::default()
         };

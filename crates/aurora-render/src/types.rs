@@ -2194,23 +2194,30 @@ pub struct MirrorParams {
     pub world_to_box: Mat4,
 }
 
+/// Active targeting is deliberately bounded to a 300 m camera-relative range.
+pub const ACTIVE_TARGETING_RANGE: f32 = 300.0;
+
 /// Active targeting data for the current camera and local avatar.
 #[derive(Debug, Clone, Copy)]
 pub struct ActiveTargeting {
     pub own_avatar: u32,
-    pub max_depth: f32,
-    pub range: f32,
+    /// Cumulative cover thickness at which the diagonal gaps become clear.
+    pub hatch_depth: f32,
+    /// Cumulative cover thickness at which even the hatches disappear.
+    pub fade_depth: f32,
     pub intensity: f32,
     pub avatar_color: [f32; 4],
     pub obstacle_color: [f32; 4],
     pub match_grid: bool,
+    pub show_grid: bool,
 }
 
-/// A configured identity hue for an avatar's scene slot. Unassigned slots
-/// use the active targeting preference's default hue.
+/// Identity and optional configured hue for an avatar's scene slot.
+/// The identity prevents temporal history following a recycled slot.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ActiveTargetColor {
     pub slot: u32,
+    pub id: [u32; 4],
     pub color: [f32; 4],
 }
 

@@ -14316,7 +14316,7 @@ impl App {
                 if self.world.cover_physics.scan_due(now, &self.world.objects) {
                     let candidates =
                         self.scene
-                            .cover_physics_candidates(&self.world, &cull, self.settings.combat.targeting_range.clamp(5.0, 200.0));
+                            .cover_physics_candidates(&self.world, &cull, aurora_render::ACTIVE_TARGETING_RANGE);
                     let batch = self
                         .world
                         .cover_physics
@@ -15234,27 +15234,35 @@ impl App {
             && photo_job.is_none()
             && !scene_paused
         {
+            let (hatch_depth, fade_depth) = targeting.targeting_depths();
             self.scene.agent_idx.map(|own| aurora_render::ActiveTargeting {
                 own_avatar: own as u32,
-                max_depth: targeting.targeting_max_depth.clamp(0.0, 20.0),
-                range: targeting.targeting_range.clamp(5.0, 200.0),
+                hatch_depth,
+                fade_depth,
                 intensity: targeting.targeting_intensity.clamp(0.0, 1.0),
                 avatar_color: linear_hue(ui::colors::c(targeting.targeting_avatar_color)),
                 obstacle_color: linear_hue(ui::colors::c(targeting.targeting_grid_color)),
                 match_grid: targeting.targeting_match_grid,
+                show_grid: targeting.targeting_show_grid,
             })
         } else {
             None
         };
-        let active_targeting_colors = if active_targeting.is_some() && targeting.targeting_follow_identity {
+        let active_targeting_colors = if active_targeting.is_some() {
             self.world
                 .objects
                 .avatars()
-                .filter_map(|(slot, avatar)| {
-                    ui::colors::targeting_color(&self.world, &avatar.full_id).map(|color| aurora_render::ActiveTargetColor {
+                .map(|(slot, avatar)| {
+                    let color = targeting.targeting_follow_identity
+                        .then(|| ui::colors::targeting_color(&self.world, &avatar.full_id))
+                        .flatten()
+                        .map_or([0.0; 4], linear_hue);
+                    let bytes = avatar.full_id.as_bytes();
+                    aurora_render::ActiveTargetColor {
                         slot: slot as u32,
-                        color: linear_hue(color),
-                    })
+                        id: std::array::from_fn(|i| u32::from_le_bytes(bytes[i*4..i*4+4].try_into().unwrap())),
+                        color,
+                    }
                 })
                 .collect()
         } else {

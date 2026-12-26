@@ -3,7 +3,7 @@
     Builds and verifies an unsigned Windows installer ZIP from a locally
     compiled Aurora Combat viewer. The destination must be a new directory.
 .EXAMPLE
-    ./scripts/package-combat.ps1 -Exe target/release/aurora-viewer.exe -Out ../Distribution
+    ./scripts/package-combat.ps1 -Exe target/release/aurora-combat.exe -Out ../Distribution
 #>
 param(
     [Parameter(Mandatory)][string]$Exe,
@@ -15,8 +15,10 @@ param(
 $ErrorActionPreference = 'Stop'
 $source = Split-Path $PSScriptRoot -Parent
 $exePath = (Resolve-Path -LiteralPath $Exe).Path
-if ([IO.Path]::GetFileName($exePath) -ne 'aurora-viewer.exe') {
-    throw 'The input must be aurora-viewer.exe.'
+$combatExeName = 'aurora-combat.exe'
+$inputExeName = [IO.Path]::GetFileName($exePath)
+if ($inputExeName -notin @('aurora-viewer.exe', $combatExeName)) {
+    throw 'Build Aurora Combat first (scripts/build-combat.ps1).'
 }
 if (Test-Path -LiteralPath $Out) { throw 'Choose a new output directory.' }
 if (-not (Test-Path -LiteralPath $MakeNsis)) { throw "NSIS compiler missing at $MakeNsis" }
@@ -43,6 +45,9 @@ $bundle = (New-Item -ItemType Directory -Path (Join-Path $outPath 'bundle')).Ful
 $name = "Aurora-Combat-$version-windows-x64"
 
 & "$PSScriptRoot/package.ps1" -Exe $exePath -Out $payload -Source $source
+if ($inputExeName -ne $combatExeName) {
+    Move-Item -LiteralPath (Join-Path $payload $inputExeName) -Destination (Join-Path $payload $combatExeName)
+}
 Get-ChildItem -LiteralPath $CrtDirectory -File -Filter '*.dll' | Copy-Item -Destination $payload
 Copy-Item -LiteralPath (Join-Path $source 'THIRD-PARTY-LICENSES.md') -Destination $payload
 Copy-Item -LiteralPath (Join-Path $source 'docs/COMBAT.md') -Destination $payload
@@ -55,7 +60,10 @@ Base revision $revision
 
 Extract the complete ZIP and run Aurora-Combat-Setup.exe. The setup installs
 under your user account, creates Start menu shortcuts, and registers an
-uninstaller. The existing Aurora Viewer data and preferences are shared.
+uninstaller. Exit every running Aurora Combat or Aurora Viewer instance before
+installing an update. Setup reuses the previous Combat installation directory
+and launches aurora-combat.exe. Existing Aurora Viewer data and preferences are
+shared and kept in the same user profile across updates.
 You can choose the application folder during setup. The Microsoft Visual C++
 x64 runtime libraries are included beside the viewer executable.
 
@@ -98,6 +106,22 @@ if ($compiler.ExitCode -ne 0 -or -not (Test-Path -LiteralPath $setup)) { throw '
 $verified = Join-Path $outPath 'verified-install'
 $process = Start-Process -FilePath $setup -ArgumentList "/S /VERIFY /D=$verified" -Wait -PassThru -WindowStyle Hidden
 if ($process.ExitCode -ne 0) { throw "Installer returned $($process.ExitCode)." }
+
+# Exercise an in-place update with an old executable and disposable user
+# data. The actual user's profile and registry are never used for this check.
+$verifyProfile = Join-Path $outPath 'verified-profile'
+New-Item -ItemType Directory -Path $verifyProfile | Out-Null
+$verifySettings = Join-Path $verifyProfile 'settings.json'
+$unmanaged = Join-Path $verified 'local-preferences.json'
+$sampleSettings = '{"combat":{"active_targeting":true},"theme":"test"}'
+[IO.File]::WriteAllText($verifySettings, $sampleSettings)
+[IO.File]::WriteAllText($unmanaged, $sampleSettings)
+[IO.File]::WriteAllText((Join-Path $verified $combatExeName), 'previous combat build')
+$process = Start-Process -FilePath $setup -ArgumentList "/S /VERIFY /D=$verified" -Wait -PassThru -WindowStyle Hidden
+if ($process.ExitCode -ne 0) { throw "Installer upgrade returned $($process.ExitCode)." }
+if ([IO.File]::ReadAllText($verifySettings) -ne $sampleSettings -or [IO.File]::ReadAllText($unmanaged) -ne $sampleSettings) {
+    throw 'Installer upgrade modified existing user data.'
+}
 foreach ($file in $files) {
     $relative = $file.FullName.Substring($payload.Length + 1)
     $installed = Join-Path $verified $relative
@@ -105,12 +129,12 @@ foreach ($file in $files) {
         throw "Installed file differs from package: $relative"
     }
 }
-$installedVersion = (& (Join-Path $verified 'aurora-viewer.exe') --version --language=en | Out-String).Trim()
+$installedVersion = (& (Join-Path $verified $combatExeName) --version --language=en | Out-String).Trim()
 if ($LASTEXITCODE -ne 0 -or $installedVersion -ne "Aurora Viewer $version") { throw 'Installed viewer version mismatch.' }
-Write-Host "Verified $($files.Count) installed files and $installedVersion"
+Write-Host "Verified $($files.Count) installed files, $installedVersion, and preserved upgrade settings"
 
 # Keep the licences and installation instructions directly readable in the ZIP.
-Get-ChildItem -LiteralPath $payload | Where-Object Name -ne 'aurora-viewer.exe' |
+Get-ChildItem -LiteralPath $payload | Where-Object Name -ne $combatExeName |
     Copy-Item -Destination $bundle -Recurse
 $zip = Join-Path $outPath "$name.zip"
 Compress-Archive -Path (Join-Path $bundle '*') -DestinationPath $zip -CompressionLevel Optimal

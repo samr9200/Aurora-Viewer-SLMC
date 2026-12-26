@@ -99,7 +99,7 @@ fn tracking(cx: &mut Cx) {
     cx.group(tr!("combat-active-targeting"), |cx| {
         cx.toggle(
             tr!("combat-targeting-enable"),
-            tr!("combat-targeting-tip"),
+            tr!("combat-targeting-cover-tip"),
             &field!(combat.active_targeting),
         );
         cx.conditional(cx.s.combat.active_targeting, |cx| {
@@ -109,19 +109,32 @@ fn tracking(cx: &mut Cx) {
                 tr!("combat-targeting-mouselook-tip"),
                 &field!(combat.targeting_mouselook_only),
             );
-            cx.slider(
-                tr!("combat-targeting-depth"),
-                tr!("combat-targeting-depth-tip"),
-                &field!(combat.targeting_max_depth),
-                0.0..=20.0,
+            let (_, fade_depth) = cx.s.combat.targeting_depths();
+            cx.slider_step(
+                tr!("combat-targeting-hatch-depth"),
+                tr!("combat-targeting-hatch-depth-tip"),
+                &field!(combat.targeting_hatch_depth),
+                0.1..=fade_depth - 0.1,
+                0.1,
                 " m",
             );
-            cx.slider_whole(
+            let (hatch_depth, _) = cx.s.combat.targeting_depths();
+            cx.slider_step(
+                tr!("combat-targeting-fade-depth"),
+                tr!("combat-targeting-fade-depth-tip"),
+                &field!(combat.targeting_fade_depth),
+                hatch_depth + 0.1..=20.0,
+                0.1,
+                " m",
+            );
+            cx.row(
                 tr!("combat-targeting-range"),
                 tr!("combat-targeting-range-tip"),
-                &field!(combat.targeting_range),
-                5.0..=200.0,
-                " m",
+                &Nothing,
+                |ui, _| {
+                    ui.label(format!("{:.0} m", aurora_render::ACTIVE_TARGETING_RANGE));
+                    false
+                },
             );
             cx.row(
                 tr!("combat-targeting-intensity"),
@@ -148,18 +161,25 @@ fn tracking(cx: &mut Cx) {
                 &field!(combat.targeting_avatar_color),
             );
             cx.greyed(!cx.s.combat.active_targeting);
+            cx.toggle(
+                tr!("combat-targeting-show-grid"),
+                tr!("combat-targeting-show-grid-tip"),
+                &field!(combat.targeting_show_grid),
+            );
+            cx.greyed(!cx.s.combat.active_targeting || !cx.s.combat.targeting_show_grid);
             cx.toggle(tr!("combat-targeting-match-grid"), "", &field!(combat.targeting_match_grid));
-            cx.greyed(!cx.s.combat.active_targeting || cx.s.combat.targeting_match_grid);
+            cx.greyed(!cx.s.combat.active_targeting || !cx.s.combat.targeting_show_grid || cx.s.combat.targeting_match_grid);
             cx.color(tr!("combat-targeting-grid-color"), "", &field!(combat.targeting_grid_color));
             cx.greyed(!cx.s.combat.active_targeting);
             reset(cx, tr!("combat-active-targeting"), |s| {
                 let d = crate::world::combat::Settings::default();
                 s.combat.targeting_mouselook_only = d.targeting_mouselook_only;
-                s.combat.targeting_max_depth = d.targeting_max_depth;
-                s.combat.targeting_range = d.targeting_range;
+                s.combat.targeting_hatch_depth = d.targeting_hatch_depth;
+                s.combat.targeting_fade_depth = d.targeting_fade_depth;
                 s.combat.targeting_intensity = d.targeting_intensity;
                 s.combat.targeting_avatar_color = d.targeting_avatar_color;
                 s.combat.targeting_grid_color = d.targeting_grid_color;
+                s.combat.targeting_show_grid = d.targeting_show_grid;
                 s.combat.targeting_follow_identity = d.targeting_follow_identity;
                 s.combat.targeting_match_grid = d.targeting_match_grid;
             });

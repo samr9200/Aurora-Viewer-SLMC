@@ -14,11 +14,12 @@ pub struct TrackingPreview {
     pub meters_per_unit: f32,
     pub thickness: f32,
     pub distance: f32,
-    pub max_depth: f32,
-    pub range: f32,
+    pub hatch_depth: f32,
+    pub fade_depth: f32,
     pub intensity: f32,
     pub avatar_color: [f32; 4],
     pub grid_color: [f32; 4],
+    pub show_grid: bool,
 }
 
 pub(super) struct CoverPipelines {
@@ -101,7 +102,7 @@ impl CoverTarget {
         let avatar_depth = texture(wgpu::TextureFormat::Depth32Float);
         let obstacle_ids = texture(wgpu::TextureFormat::R32Uint);
         let obstacle_depth = texture(wgpu::TextureFormat::Depth32Float);
-        let lengths = [std::mem::size_of::<Params>(), 96, 48, 32, 28, 16, 16, 8, 4144];
+        let lengths = [std::mem::size_of::<Params>(), 96, 48, 40, 36, 16, 32, 8, 4144];
         let buffers: Vec<_> = lengths
             .into_iter()
             .enumerate()
@@ -190,20 +191,20 @@ impl CoverTarget {
         let delta = anchor - camera;
         let cm = (delta.length() * 100.0).round().clamp(0.0, 65534.0) as u32;
         let obstructed = settings.obstacle_part.is_some() && settings.thickness > 0.0;
-        let in_range = obstructed && settings.thickness <= settings.max_depth && settings.max_depth > 0.0;
-        let key = if in_range { u32::MAX - ((cm << 16) | 1) } else { 0 };
+        let key = if obstructed { u32::MAX - ((cm << 16) | 1) } else { 0 };
         let params = Params {
             vp: vp.to_cols_array_2d(),
             inverse_vp: vp.inverse().to_cols_array_2d(),
-            camera: camera.extend(settings.range).to_array(),
+            camera: camera.extend(crate::ACTIVE_TARGETING_RANGE).to_array(),
             sizes: [size[0], 0, 2, 1],
             options: [0, 0, 0, 0],
             display_vp: vp.to_cols_array_2d(),
             display_inverse_vp: vp.inverse().to_cols_array_2d(),
             display_camera: camera.extend(settings.distance).to_array(),
-            settings: [settings.max_depth, settings.intensity, 1.0, 0.0],
+            settings: [settings.hatch_depth, settings.fade_depth, settings.intensity, 0.0],
             avatar_color: settings.avatar_color,
             obstacle_color: settings.grid_color,
+            hud: [u32::from(settings.show_grid), 1.0f32.to_bits(), 0, 0],
         };
         queue.write_buffer(&self.buffers[0], 0, bytemuck::bytes_of(&params));
         let mut objects = [0u32; 24];
@@ -222,8 +223,10 @@ impl CoverTarget {
             0,
             blocked,
             key,
+            settings.thickness.to_bits(),
+            0,
         ];
-        let command = [6, 1, 0, 0, 0, key, 0];
+        let command = [6, 1, 0, 0, 0, key, 0, 0, 0];
         let mut lo = glam::Vec2::splat(1.0);
         let mut hi = glam::Vec2::splat(-1.0);
         for k in 0..8 {
@@ -256,7 +259,7 @@ impl CoverTarget {
             (3, &summary[..]),
             (4, &command[..]),
             (5, &bounds[..]),
-            (6, &[0u32; 4][..]),
+            (6, &[0u32; 8][..]),
             (7, &[0u32, key][..]),
         ] {
             queue.write_buffer(&self.buffers[index], 0, bytemuck::cast_slice(words));

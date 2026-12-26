@@ -940,3 +940,5 @@ combat-feed-names = Avatar name colours
 group-colors-enabled = Colour by faction
 group-colors-help = Colour avatars, map markers and combat names by faction. Prefer the active group inferred from public attachments; use public profile groups when unavailable.
 group-colors-rules = Faction colour rules
+
+combat-targeting-show-grid-tip = Project a coloured grid onto the closest solid obstruction.

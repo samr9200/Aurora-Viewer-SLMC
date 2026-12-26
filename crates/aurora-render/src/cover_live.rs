@@ -63,6 +63,8 @@ pub(crate) struct Params {
     pub(crate) settings: [f32; 4],
     pub(crate) avatar_color: [f32; 4],
     pub(crate) obstacle_color: [f32; 4],
+    /// Show grid, smoothing alpha bits, frame number, terrain chunk count.
+    pub(crate) hud: [u32; 4],
 }
 
 #[repr(C)]
@@ -73,6 +75,7 @@ struct ResultSample {
     crossings: u32,
     flags: u32,
     nearest_key: u32,
+    visual_thickness: i32,
 }
 
 struct FrameInfo {
@@ -144,12 +147,13 @@ fn pipeline(device: &wgpu::Device, shader: &wgpu::ShaderModule, name: &str) -> w
 
 fn raster_source() -> String {
     format!(
-        "const CULL_FACE_WORDS: u32 = {}u;\nconst RECORD_VEC4S: u32 = {}u;\nconst VERTEX_WORDS: u32 = {}u;\n{}\n{}\n{}",
+        "const CULL_FACE_WORDS: u32 = {}u;\nconst RECORD_VEC4S: u32 = {}u;\nconst VERTEX_WORDS: u32 = {}u;\n{}\n{}\n{}\n{}",
         size_of::<CullFace>() / 4,
         size_of::<DrawRecord>() / 16,
         size_of::<Vertex>() / 4,
         include_str!("shaders/cover_live_shared.wgsl"),
         include_str!("shaders/cover_live_raster.wgsl"),
+        include_str!("shaders/cover_terrain.wgsl"),
         include_str!("shaders/cover_hud_prepare.wgsl")
     )
 }
@@ -339,6 +343,10 @@ impl Experiment {
                     21 => self.hud.as_ref().unwrap().obstacle_commands.as_entire_binding(),
                     22 => self.hud.as_ref().unwrap().obstacle_count.as_entire_binding(),
                     25 => self.hud.as_ref().unwrap().front_objects.as_entire_binding(),
+                    26 => self.hud.as_ref().unwrap().terrain_chunks.as_entire_binding(),
+                    27 => self.hud.as_ref().unwrap().terrain_samples.as_entire_binding(),
+                    28 => self.hud.as_ref().unwrap().history.as_entire_binding(),
+                    29 => self.hud.as_ref().unwrap().identity_colors.as_entire_binding(),
                     _ => unreachable!(),
                 };
                 wgpu::BindGroupEntry { binding, resource }
@@ -558,6 +566,7 @@ impl Experiment {
         rt: Option<RayScene<'_>>,
         targeting: Option<ActiveTargeting>,
         target_colors: &[ActiveTargetColor],
+        terrain: &[crate::types::ShadowCaster],
     ) {
         self.hud_ready = false;
         self.harvest();
@@ -583,10 +592,16 @@ impl Experiment {
         }
         let rt = rt.filter(|_| self.trace.is_some());
         let samples = if self.mode >= 4 { MAX_SAMPLES } else { self.side * self.side };
+        let (smoothing, terrain_count) = if hud_active {
+            let hud = self.hud.as_mut().unwrap();
+            (hud.smoothing(frame, start), hud.update_terrain(device, queue, terrain, camera))
+        } else {
+            (1.0, 0)
+        };
         let params = Params {
             vp: vp.to_cols_array_2d(),
             inverse_vp: vp.inverse().to_cols_array_2d(),
-            camera: camera.extend(targeting.map_or(40.0, |target| target.range)).to_array(),
+            camera: camera.extend(if targeting.is_some() { crate::ACTIVE_TARGETING_RANGE } else { 40.0 }).to_array(),
             sizes: [self.side, records, objects, samples],
             options: [
                 TRIANGLES,
@@ -602,9 +617,9 @@ impl Experiment {
             display_inverse_vp: vp.inverse().to_cols_array_2d(),
             display_camera: camera.extend(0.0).to_array(),
             settings: [
-                targeting.map_or(5.0, |target| target.max_depth),
+                targeting.map_or(1.0, |target| target.hatch_depth),
+                targeting.map_or(4.0, |target| target.fade_depth),
                 targeting.map_or(1.0, |target| target.intensity),
-                1.0,
                 if targeting.is_some_and(|target| target.match_grid) {
                     1.0
                 } else {
@@ -613,6 +628,7 @@ impl Experiment {
             ],
             avatar_color: targeting.map_or([0.04, 0.8, 0.65, 1.0], |target| target.avatar_color),
             obstacle_color: targeting.map_or([1.0, 0.30, 0.02, 1.0], |target| target.obstacle_color),
+            hud: [u32::from(targeting.is_some_and(|t| t.show_grid)), smoothing.to_bits(), frame as u32, terrain_count],
         };
         queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&params));
         let groups = samples.div_ceil(64);
@@ -788,10 +804,13 @@ impl Experiment {
                 encoder.clear_buffer(&hud.mask_commands, 0, None);
                 encoder.clear_buffer(&hud.obstacle_commands, 0, None);
             }
+            let terrain_group = self.group0(device, hud.measure_terrain.get_bind_group_layout(0), &[0, 2, 26, 27], scene, depth, None, results);
+            let terrain_scene = Self::group1(device, hud.measure_terrain.get_bind_group_layout(1), &[0, 3], scene, None);
+            dispatch(encoder, &hud.measure_terrain, &terrain_group, Some(&terrain_scene), groups);
             let summarize = self.group0(
                 device,
                 hud.summarize.get_bind_group_layout(0),
-                &[0, 2, 4, 17],
+                &[0, 2, 4, 17, 27],
                 scene,
                 depth,
                 None,
@@ -812,7 +831,7 @@ impl Experiment {
             let finish = self.group0(
                 device,
                 hud.finish.get_bind_group_layout(0),
-                &[0, 2, 7, 12, 17, 20],
+                &[0, 2, 7, 12, 17, 20, 28, 29],
                 scene,
                 depth,
                 None,
@@ -822,7 +841,7 @@ impl Experiment {
             let mark_front = self.group0(
                 device,
                 hud.mark_front_objects.get_bind_group_layout(0),
-                &[0, 2, 3, 4, 13, 20, 25],
+                &[0, 2, 3, 4, 13, 20, 25, 27],
                 scene,
                 depth,
                 None,
@@ -846,6 +865,10 @@ impl Experiment {
                 Some(&obstacle_scene),
                 records.div_ceil(64),
             );
+            if terrain_count != 0 {
+                let terrain_mask = self.group0(device, hud.gather_terrain.get_bind_group_layout(0), &[0, 1, 20, 21, 22, 26], scene, depth, None, results);
+                dispatch(encoder, &hud.gather_terrain, &terrain_mask, None, terrain_count.div_ceil(64));
+            }
             stamp(encoder, 9);
             self.hud_ready = true;
         }
@@ -956,6 +979,138 @@ fn dispatch(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn cover_gpu_measures_terrain_and_prim_visual_depth() {
+        use super::*;
+        use wgpu::util::DeviceExt;
+        let _gpu = crate::test_gpu::lock();
+        let instance = wgpu::Instance::default();
+        let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else {
+            return;
+        };
+        if adapter.limits().max_storage_buffers_per_shader_stage < 7 {
+            return;
+        }
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            required_limits: adapter.limits(),
+            ..Default::default()
+        })).expect("terrain GPU");
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("terrain cover smoke"),
+            source: wgpu::ShaderSource::Wgsl(raster_source().into()),
+        });
+        let pipeline = pipeline(&device, &shader, "measure_terrain");
+        let make = |name, bytes: &[u8], usage| device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some(name), contents: bytes, usage,
+        });
+        let mut params = Params::zeroed();
+        params.camera = [0.5, 0.5, 2.0, 300.0];
+        params.sizes[3] = 5;
+        params.settings[1] = 4.0;
+        params.options[2] = 5;
+        params.hud[3] = 1;
+        let uniform = make("params", bytemuck::bytes_of(&params), wgpu::BufferUsages::UNIFORM);
+        let mut rays = vec![0u32; (RAY_HEADER_BYTES / 4) as usize];
+        rays[0] = 5;
+        for dir in [[0.0f32, 0.0, -1.0, 3.0], [0.0, 0.0, -1.0, 1.0], [1.0, 0.0, 0.0, 10.0], [0.6, 0.0, -0.8, 5.0], [0.9967949, 0.0, -0.08, 30.0]] {
+            rays.extend(dir.map(f32::to_bits));
+            rays.extend([1, 0, 0, 0]);
+        }
+        let rays = make("rays", bytemuck::cast_slice(&rays), wgpu::BufferUsages::STORAGE);
+        let mut chunk = [0u32; 8];
+        chunk[..4].copy_from_slice(&[16.0f32, 16.0, 0.0, 23.0].map(f32::to_bits));
+        chunk[4] = 6144;
+        let terrain = make("terrain", bytemuck::cast_slice(&chunk), wgpu::BufferUsages::STORAGE);
+        let vertices: Vec<_> = (0..33).flat_map(|y| (0..33).map(move |x| Vertex::new([x as f32, y as f32, 0.0], [0.0, 0.0, 1.0], [0.0; 2]))).collect();
+        let vertices = make("vertices", bytemuck::cast_slice(&vertices), wgpu::BufferUsages::STORAGE);
+        let record = make("record", bytemuck::bytes_of(&DrawRecord::default()), wgpu::BufferUsages::STORAGE);
+        let samples = buffer(&device, 40, wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC);
+        let readback = buffer(&device, 40, wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST);
+        let group = |index, bindings: &[(u32, &wgpu::Buffer)]| device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None, layout: &pipeline.get_bind_group_layout(index),
+            entries: &bindings.iter().map(|(binding, buffer)| wgpu::BindGroupEntry {
+                binding: *binding, resource: buffer.as_entire_binding(),
+            }).collect::<Vec<_>>(),
+        });
+        let first = group(0, &[(0, &uniform), (2, &rays), (26, &terrain), (27, &samples)]);
+        let second = group(1, &[(0, &record), (3, &vertices)]);
+        let mut encoder = device.create_command_encoder(&Default::default());
+        dispatch(&mut encoder, &pipeline, &first, Some(&second), 1);
+        encoder.copy_buffer_to_buffer(&samples, 0, &readback, 0, 40);
+        queue.submit([encoder.finish()]);
+        readback.map_async(wgpu::MapMode::Read, .., |result| result.expect("terrain readback"));
+        device.poll(wgpu::PollType::wait_indefinitely()).expect("terrain GPU readback");
+        let mapped = readback.get_mapped_range(..).expect("mapped terrain samples");
+        let values: &[u32] = bytemuck::cast_slice(&mapped);
+        // A shallow grazing ray penetrates only 40 cm, despite five
+        // metres of travel in the ground. It must remain in the hatch stage.
+        assert_eq!(values, &[1000, u32::MAX - ((200 << 16) | 65535), 0, 0, 0, 0, 2000, u32::MAX - ((250 << 16) | 65535), 400, u32::MAX - ((2500 << 16) | 65535)]);
+        drop(mapped);
+        check_prim_depth(&device, &queue, &shader);
+    }
+
+    fn check_prim_depth(device: &wgpu::Device, queue: &wgpu::Queue, shader: &wgpu::ShaderModule) {
+        use super::*;
+        use wgpu::util::DeviceExt;
+        let resolve = pipeline(device, shader, "resolve_cover");
+        let summarize = pipeline(device, shader, "summarize_hud");
+        let make = |name, bytes: &[u8], usage| device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some(name), contents: bytes, usage,
+        });
+        let storage = wgpu::BufferUsages::STORAGE;
+        let mut params = Params::zeroed();
+        params.sizes = [32, 0, 1, 4];
+        params.options[2] = 5;
+        params.settings[1] = 4.0;
+        let uniform = make("resolve params", bytemuck::bytes_of(&params), wgpu::BufferUsages::UNIFORM);
+        let mut rays = vec![0u32; (RAY_HEADER_BYTES / 4) as usize];
+        rays[0] = 4;
+        for _ in 0..4 {
+            rays.extend([0, 0, 0, 0, 1, 0, 0, 0]);
+        }
+        let rays = make("resolve rays", bytemuck::cast_slice(&rays), storage);
+        let counts = make("resolve counts", bytemuck::cast_slice(&[2u32, 2, 2, 129]), storage);
+        let mut crossings = vec![[0u32; 2]; 4 * CROSSINGS as usize];
+        for (i, (length, incidence)) in [(400u32, 2047u32), (3200, 256), (10000, 2047)].into_iter().enumerate() {
+            let at = i * CROSSINGS as usize;
+            crossings[at] = [0, 1000 | (incidence << 20) | 0x80000000];
+            crossings[at + 1] = [0, (1000 + length) | (incidence << 20)];
+        }
+        let crossings = make("resolve crossings", bytemuck::cast_slice(&crossings), storage);
+        let result_bytes = (4 * size_of::<ResultSample>()) as u64;
+        let results = buffer(device, result_bytes, storage | wgpu::BufferUsages::COPY_SRC);
+        let terrain = buffer(device, 32, storage);
+        let summaries = buffer(device, hud::SUMMARY_BYTES, storage | wgpu::BufferUsages::COPY_SRC);
+        let readback = buffer(device, result_bytes + hud::SUMMARY_BYTES, wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST);
+        let group = |pipeline: &wgpu::ComputePipeline, bindings: &[(u32, &wgpu::Buffer)]| {
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: None, layout: &pipeline.get_bind_group_layout(0),
+                entries: &bindings.iter().map(|(binding, buffer)| wgpu::BindGroupEntry {
+                    binding: *binding, resource: buffer.as_entire_binding(),
+                }).collect::<Vec<_>>(),
+            })
+        };
+        let resolve_group = group(&resolve, &[(0, &uniform), (2, &rays), (3, &counts), (4, &results), (13, &crossings)]);
+        let summary_group = group(&summarize, &[(0, &uniform), (2, &rays), (4, &results), (17, &summaries), (27, &terrain)]);
+        let mut encoder = device.create_command_encoder(&Default::default());
+        dispatch(&mut encoder, &resolve, &resolve_group, None, 1);
+        dispatch(&mut encoder, &summarize, &summary_group, None, 1);
+        encoder.copy_buffer_to_buffer(&results, 0, &readback, 0, result_bytes);
+        encoder.copy_buffer_to_buffer(&summaries, 0, &readback, result_bytes, hud::SUMMARY_BYTES);
+        queue.submit([encoder.finish()]);
+        readback.map_async(wgpu::MapMode::Read, .., |r| r.expect("cover readback"));
+        device.poll(wgpu::PollType::wait_indefinitely()).expect("cover GPU");
+        let mapped = readback.get_mapped_range(..).expect("mapped cover results");
+        let results: &[ResultSample] = bytemuck::cast_slice(&mapped[..result_bytes as usize]);
+        assert_eq!((results[0].thickness, results[0].visual_thickness), (400, 400));
+        assert_eq!((results[1].thickness, results[1].visual_thickness), (3200, 400));
+        assert_eq!((results[2].thickness, results[2].visual_thickness), (10000, 10000));
+        let summary: &[u32] = bytemuck::cast_slice(&mapped[result_bytes as usize..]);
+        // The long ray contributes at most the fade threshold, and the
+        // overflow ray is not interpreted as confirmed deep cover.
+        assert_eq!((summary[0], summary[1], summary[3], summary[4], summary[6]), (4, 4, 4800, 3, 3));
+    }
+
     #[test]
     fn cover_live_shader_validation() {
         for source in [super::raster_source(), super::rt_source()] {

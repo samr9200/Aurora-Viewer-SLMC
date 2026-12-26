@@ -38,11 +38,12 @@ pub struct Settings {
     pub damage_duration: f32,
     pub active_targeting: bool,
     pub targeting_mouselook_only: bool,
-    pub targeting_max_depth: f32,
-    pub targeting_range: f32,
+    pub targeting_hatch_depth: f32,
+    pub targeting_fade_depth: f32,
     pub targeting_intensity: f32,
     pub targeting_avatar_color: Rgba,
     pub targeting_grid_color: Rgba,
+    pub targeting_show_grid: bool,
     pub targeting_follow_identity: bool,
     pub targeting_match_grid: bool,
 }
@@ -70,11 +71,12 @@ impl Default for Settings {
             damage_duration: 1.5,
             active_targeting: false,
             targeting_mouselook_only: true,
-            targeting_max_depth: 5.0,
-            targeting_range: 40.0,
+            targeting_hatch_depth: 1.0,
+            targeting_fade_depth: 4.0,
             targeting_intensity: 1.0,
             targeting_avatar_color: [56, 231, 211, 255],
             targeting_grid_color: [255, 145, 40, 255],
+            targeting_show_grid: false,
             targeting_follow_identity: false,
             targeting_match_grid: false,
         }
@@ -82,6 +84,22 @@ impl Default for Settings {
 }
 
 impl Settings {
+    /// The two hatch stages have a positive interval even for old or
+    /// manually edited preference files.
+    pub fn targeting_depths(&self) -> (f32, f32) {
+        let hatch = if self.targeting_hatch_depth.is_finite() {
+            self.targeting_hatch_depth.clamp(0.1, 19.9)
+        } else {
+            1.0
+        };
+        let fade = if self.targeting_fade_depth.is_finite() {
+            self.targeting_fade_depth
+        } else {
+            4.0
+        };
+        (hatch, fade.clamp(hatch + 0.1, 20.0))
+    }
+
     pub(super) fn bridge_mask(&self) -> u8 {
         u8::from(self.hitmarkers || self.damage_reports) | (u8::from(self.kill_feed) << 1)
     }
